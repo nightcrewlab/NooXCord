@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { EventName, Events, Message } from "@nooxcord/shared";
 import { t } from "../../i18n";
+import { playSfx } from "../../media/sfx";
 import type { HostConnection } from "../../net/connection";
 import { platform } from "../../platform";
 import { DM_HOME, useStore } from "../../state/store";
@@ -9,6 +10,7 @@ import { DM_HOME, useStore } from "../../state/store";
  * Desktop notifications (CLAUDE.md §12.3): direct messages and @mentions, unless the status is
  * "do not disturb", the channel is muted, or you are already looking at that channel.
  * Uses the HTML Notification API (Windows toasts in Electron; browsers after permission).
+ * The message sound (its own switch) plays for every message under the same conditions.
  */
 
 interface NotifyPrefs {
@@ -64,35 +66,30 @@ export async function ensurePermission(): Promise<boolean> {
   return (await Notification.requestPermission()) === "granted";
 }
 
-let ctx: AudioContext | null = null;
-function ping() {
-  try {
-    ctx ??= new AudioContext();
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.frequency.value = 880;
-    g.gain.setValueAtTime(0.0001, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
-    o.connect(g).connect(ctx.destination);
-    o.start();
-    o.stop(ctx.currentTime + 0.26);
-  } catch { /* audio unavailable */ }
+let lastSound = 0;
+/** A burst of messages is one sound. */
+function messageSound(): void {
+  const now = performance.now();
+  if (now - lastSound < 1000) return;
+  lastSound = now;
+  playSfx("message");
 }
 
 function onMessage(m: Message): void {
   const st = useStore.getState();
   const me = st.me;
   const prefs = useNotify.getState();
-  if (!me || m.authorId === me.id || !prefs.enabled || me.status === "dnd" || prefs.muted.includes(m.channelId)) return;
+  if (!me || m.authorId === me.id || me.status === "dnd" || prefs.muted.includes(m.channelId)) return;
   const dm = st.dms[m.channelId];
   const guild = dm ? undefined : Object.values(st.guilds).find((g) => g.channels.some((c) => c.id === m.channelId));
   const channel = guild?.channels.find((c) => c.id === m.channelId);
-  if (!dm && !(channel && mentions(m.content, me.nickname))) return;
+  if (!dm && !(guild && channel)) return;
   const gid = dm ? DM_HOME : guild!.guild.id;
   const looking = document.hasFocus() && st.selectedGuild === gid && st.selectedChannel[gid] === m.channelId;
   if (looking) return;
+  if (prefs.sound) messageSound();
+  if (!prefs.enabled || !(dm || mentions(m.content, me.nickname))) return;
   void platform.app?.attention();
-  if (prefs.sound) ping();
   if (!notificationsSupported() || Notification.permission !== "granted") return;
   const author = st.users[m.authorId];
   const body = (m.content || t("notify.attachment")).slice(0, 180);
