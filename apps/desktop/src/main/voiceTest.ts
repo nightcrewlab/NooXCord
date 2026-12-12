@@ -290,6 +290,34 @@ export async function voiceSelfTest(): Promise<void> {
     }
     check("speaking detection fires", spoke);
 
+    // Per-person volume above 100 %: C turns A up to 300 %; what it plays for A is the received voice, louder.
+    const boost = await js<{ raw: number; out: number; same: boolean; saved: number }>(c, `(async () => {
+      const id = ${JSON.stringify(ida)};
+      window.__nx.voice.setUserVolume(id, 3);
+      const saved = window.__nx.useVoiceSettings.getState().volumes[id];
+      await new Promise((res) => setTimeout(res, 500));
+      const v = window.__nx.voice.debugVoice(id);
+      let raw = -200, out = -200;
+      const m1 = await window.__nx.meter(v.raw.getAudioTracks()[0], (db) => { raw = Math.max(raw, db); });
+      const m2 = await window.__nx.meter(v.out.getAudioTracks()[0], (db) => { out = Math.max(out, db); });
+      await new Promise((res) => setTimeout(res, 3000)); m1.stop(); m2.stop();
+      window.__nx.voice.setUserVolume(id, 1);
+      const back = window.__nx.voice.debugVoice(id);
+      return { raw: Math.round(raw * 10) / 10, out: Math.round(out * 10) / 10, same: back.raw === back.out && v.raw !== v.out, saved };
+    })()`);
+    // +9.5 dB for 3x while below the soft clip; a loud voice ends just under full scale instead.
+    check("volume boost: 300 % plays louder, 100 % is the stream itself again", boost.saved === 3 && boost.same && boost.raw > -90 && (boost.out - boost.raw > 6 || boost.out > -4), JSON.stringify(boost));
+
+    // Muted / deafened are remembered for the next start.
+    const mute = await js<string[]>(c, `(async () => {
+      const out = [];
+      await window.__nx.voice.setDeafened(true); out.push(localStorage.getItem("nx.voice.mute"));
+      await window.__nx.voice.setDeafened(false); await window.__nx.voice.setMuted(true); out.push(localStorage.getItem("nx.voice.mute"));
+      await window.__nx.voice.setMuted(false); out.push(localStorage.getItem("nx.voice.mute"));
+      return out;
+    })()`);
+    check("mute / deafen saved for the next start", /"deafened":true/.test(mute[0] ?? "") && /"muted":true,"deafened":false/.test(mute[1] ?? "") && /"muted":false,"deafened":false/.test(mute[2] ?? ""), JSON.stringify(mute));
+
     // Cameras: A and C turn theirs on; fake devices give a test pattern.
     for (const w of [a, c]) await js(w, `window.__nx.voice.startCamera()`);
     await sleep(2500);

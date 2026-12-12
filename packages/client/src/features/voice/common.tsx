@@ -5,7 +5,7 @@ import { create } from "zustand";
 import type { VoiceState } from "@nooxcord/shared";
 import { t } from "../../i18n";
 import { useVoice, voice } from "../../media/engine";
-import { useVoiceSettings } from "../../media/settings";
+import { MAX_USER_VOLUME, useVoiceSettings } from "../../media/settings";
 import { useStore } from "../../state/store";
 import s from "./voice.module.css";
 
@@ -108,7 +108,9 @@ export function VolumePopover({ x, y, userId, name, onClose }: { x: number; y: n
   return createPortal(
     <div className={s.pop} ref={ref} style={{ left, top }} role="dialog" aria-label={t("voice.volume")}>
       <div className={s.popHead}><span>{t("voice.volume")} · {name}</span><span>{Math.round(vol * 100)}%</span></div>
-      <input type="range" min={0} max={100} step={1} value={Math.round(vol * 100)} onChange={(e) => voice.setUserVolume(userId, Number(e.target.value) / 100)} autoFocus />
+      {/* Up to 300 %; 100 % is a third of the way, so a dragged thumb snaps to it (arrow keys step freely). */}
+      <input type="range" min={0} max={MAX_USER_VOLUME * 100} step={1} value={Math.round(vol * 100)} autoFocus
+        onChange={(e) => { const v = Number(e.target.value); const cur = Math.round(vol * 100); voice.setUserVolume(userId, (Math.abs(v - cur) > 1 && Math.abs(v - 100) <= 6 ? 100 : v) / 100); }} />
     </div>,
     document.body,
   );

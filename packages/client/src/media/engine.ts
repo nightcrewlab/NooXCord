@@ -7,7 +7,7 @@ import { platform } from "../platform";
 import { useStore } from "../state/store";
 import { VadGate, audioContext, idleMicContext, meter, micContext, type LevelMeter } from "./level";
 import { pcmTrack, type PcmTrack } from "./pcm";
-import { voiceSettings, useVoiceSettings, type StreamCodec } from "./settings";
+import { MAX_USER_VOLUME, voiceSettings, useVoiceSettings, type StreamCodec } from "./settings";
 import { t } from "../i18n";
 import { startBackgroundCall, stopBackgroundCall } from "./background";
 
@@ -85,12 +85,22 @@ interface VoiceUi {
   links: Record<string, LinkState>;
 }
 
+/** Muted / deafened outlive the app: whoever left muted comes back muted. */
+const MUTE_KEY = "nx.voice.mute";
+function savedMute(): { muted: boolean; deafened: boolean } {
+  try {
+    const m = JSON.parse(localStorage.getItem(MUTE_KEY) ?? "{}") as { muted?: unknown; deafened?: unknown };
+    return { muted: m.muted === true || m.deafened === true, deafened: m.deafened === true };
+  } catch {
+    return { muted: false, deafened: false };
+  }
+}
+
 export const useVoice = create<VoiceUi>()(() => ({
   status: "idle",
   guildId: null,
   channelId: null,
-  muted: false,
-  deafened: false,
+  ...savedMute(),
   selfSpeaking: false,
   micLevel: -100,
   micError: null,
@@ -103,6 +113,37 @@ export const useVoice = create<VoiceUi>()(() => ({
 }));
 
 const setV = (p: Partial<VoiceUi> | ((s: VoiceUi) => Partial<VoiceUi>)) => useVoice.setState(p);
+
+useVoice.subscribe((v, old) => {
+  if (v.muted === old.muted && v.deafened === old.deafened) return;
+  try { localStorage.setItem(MUTE_KEY, JSON.stringify({ muted: v.muted, deafened: v.deafened })); } catch { /* storage blocked */ }
+});
+
+/**
+ * Louder than the stream itself: an element's volume stops at 1, so a boosted voice goes through Web
+ * Audio (gain, then a soft clip instead of the harsh digital one) and the element plays that instead.
+ */
+interface Boost {
+  src: MediaStreamAudioSourceNode;
+  gain: GainNode;
+  clip: WaveShaperNode;
+  out: MediaStreamAudioDestinationNode;
+  /** Chromium feeds a remote track into Web Audio only while some element plays it too. */
+  feed: HTMLAudioElement;
+}
+
+/** Input -1..1 stands for -MAX..MAX: straight up to 0.8, then bending towards 1. */
+let clipCurve: Float32Array<ArrayBuffer> | null = null;
+function softClip(): Float32Array<ArrayBuffer> {
+  if (clipCurve) return clipCurve;
+  const n = 4097, knee = 0.8;
+  const curve = new Float32Array(new ArrayBuffer(n * 4));
+  for (let i = 0; i < n; i++) {
+    const x = ((i / (n - 1)) * 2 - 1) * MAX_USER_VOLUME, a = Math.abs(x);
+    curve[i] = Math.sign(x) * (a <= knee ? a : knee + (1 - knee) * Math.tanh((a - knee) / (1 - knee)));
+  }
+  return (clipCurve = curve);
+}
 
 /**
  * Connection quality while in a call, sampled every 2 s (its own store: it changes far more often
@@ -127,6 +168,9 @@ interface Link {
   /** My candidates found before my offer went out (the other side must get the offer first). */
   outbox: RTCIceCandidateInit[] | null;
   audioEl: HTMLAudioElement | null;
+  /** Their voice as received (what audioEl plays unless boosted). */
+  voiceIn: MediaStream | null;
+  boost: Boost | null;
   sendsScreen: boolean;
   lostTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -384,7 +428,7 @@ class VoiceEngine {
     // Without a TURN server on the host nothing could connect that way, so the setting waits for one.
     const relay = voiceSettings().relayOnly && this.hasRelay();
     const pc = new RTCPeerConnection({ iceServers: this.iceServers as RTCIceServer[], bundlePolicy: "max-bundle", iceTransportPolicy: relay ? "relay" : "all" });
-    const link: Link = { userId, offerer, gen, pc, tx: [], ready: false, pending: [], outbox: offerer ? [] : null, audioEl: null, sendsScreen: false, lostTimer: null };
+    const link: Link = { userId, offerer, gen, pc, tx: [], ready: false, pending: [], outbox: offerer ? [] : null, audioEl: null, voiceIn: null, boost: null, sendsScreen: false, lostTimer: null };
     pc.onicecandidate = (e) => {
       if (this.links.get(userId) !== link || !e.candidate) return;
       const c: RTCIceCandidateInit = { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex };
@@ -412,6 +456,7 @@ class VoiceEngine {
     this.links.delete(userId);
     this.statPrev.delete(userId);
     if (link.lostTimer) clearTimeout(link.lostTimer);
+    this.dropBoost(link);
     if (link.audioEl) {
       link.audioEl.pause();
       link.audioEl.srcObject = null;
@@ -528,12 +573,13 @@ class VoiceEngine {
     holdJitter(screenAudio.receiver, 120);
     const el = new Audio();
     el.autoplay = true;
-    el.srcObject = new MediaStream([mic.receiver.track]);
-    el.volume = Math.min(1, voiceSettings().volumes[link.userId] ?? 1);
+    link.voiceIn = new MediaStream([mic.receiver.track]);
+    el.srcObject = link.voiceIn;
     const sink = voiceSettings().outputDeviceId;
     const withSink = el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
     if (sink && withSink.setSinkId) void withSink.setSinkId(sink).catch(() => {});
     link.audioEl = el;
+    this.applyVolume(link);
     this.applyDeafen();
     void el.play().catch(() => {});
     this.syncCam(link.userId);
@@ -835,9 +881,53 @@ class VoiceEngine {
   }
 
   setUserVolume(userId: string, volume: number) {
-    useVoiceSettings.getState().set({ volumes: { ...voiceSettings().volumes, [userId]: volume } });
-    const el = this.links.get(userId)?.audioEl;
-    if (el) el.volume = Math.min(1, volume);
+    useVoiceSettings.getState().set({ volumes: { ...voiceSettings().volumes, [userId]: Math.max(0, Math.min(MAX_USER_VOLUME, volume)) } });
+    const link = this.links.get(userId);
+    if (link) this.applyVolume(link);
+  }
+
+  /** Up to 100 % the element's own volume; above it the boost chain. */
+  private applyVolume(link: Link) {
+    const el = link.audioEl, raw = link.voiceIn;
+    if (!el || !raw) return;
+    const vol = Math.max(0, Math.min(MAX_USER_VOLUME, voiceSettings().volumes[link.userId] ?? 1));
+    if (vol > 1) {
+      try {
+        if (!link.boost) {
+          const ctx = audioContext();
+          const feed = new Audio();
+          feed.muted = true;
+          feed.srcObject = raw;
+          void feed.play().catch(() => {});
+          const src = ctx.createMediaStreamSource(raw), gain = ctx.createGain(), clip = ctx.createWaveShaper(), out = ctx.createMediaStreamDestination();
+          clip.curve = softClip();
+          src.connect(gain).connect(clip).connect(out);
+          link.boost = { src, gain, clip, out, feed };
+          el.srcObject = out.stream;
+          void el.play().catch(() => {});
+        }
+        link.boost.gain.gain.value = vol / MAX_USER_VOLUME;
+        el.volume = 1;
+        return;
+      } catch (e) {
+        console.warn("[voice] volume boost unavailable", e);
+      }
+    }
+    if (link.boost || el.srcObject !== raw) {
+      this.dropBoost(link);
+      el.srcObject = raw;
+      void el.play().catch(() => {});
+    }
+    el.volume = Math.min(1, vol);
+  }
+
+  private dropBoost(link: Link) {
+    const b = link.boost;
+    if (!b) return;
+    link.boost = null;
+    for (const n of [b.src, b.gain, b.clip, b.out]) n.disconnect();
+    b.feed.pause();
+    b.feed.srcObject = null;
   }
 
   async setOutputDevice(id: string) {
@@ -1249,6 +1339,12 @@ class VoiceEngine {
       }
     }
     return out;
+  }
+
+  /** Debug/test helper: this person's voice as received, and what is played for it (the boosted mix above 100 %). */
+  debugVoice(userId: string): { raw: MediaStream | null; out: MediaStream | null } {
+    const link = this.links.get(userId);
+    return { raw: link?.voiceIn ?? null, out: (link?.audioEl?.srcObject as MediaStream | null) ?? null };
   }
 
   /** Debug/test helper: connection state per person, and whether my screen goes to them. */

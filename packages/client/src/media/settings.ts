@@ -22,7 +22,7 @@ export interface VoiceSettings {
   /** Microphone noise suppression: browser built-in, RNNoise or GTCRN (media/denoise.ts). */
   noiseMode: NoiseMode;
   autoGainControl: boolean;
-  /** Per-user playback volume 0–2 (1 = 100 %). */
+  /** Per-user playback volume 0–MAX_USER_VOLUME (1 = 100 %; above that is a boost); "stream:<id>" keys 0–1. */
   volumes: Record<string, number>;
   streamPreset: StreamPreset;
   contentHint: "motion" | "detail";
@@ -42,6 +42,9 @@ export interface VoiceSettings {
   /** Tones when people join / leave my voice channel or mute / deafen. */
   voiceSounds: boolean;
 }
+
+/** How far one person can be turned up (300 %). */
+export const MAX_USER_VOLUME = 3;
 
 const KEY = "nx.voice";
 const defaults: VoiceSettings = {

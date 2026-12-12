@@ -31,6 +31,7 @@
 .author { font-weight: 650; cursor: pointer; background: none; border: 0; padding: 0; color: var(--nx-text-1); font-size: 15px; }
 .author:hover { text-decoration: underline; }
 .time { font-size: 11.5px; color: var(--nx-text-3); font-variant-numeric: tabular-nums; }
+.text, .embedTitle, .embedDesc { -webkit-user-select: text; user-select: text; }
 .text { white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; line-height: 1.45; color: #dfe3ea; }
 .edited { font-size: 11px; color: var(--nx-text-3); margin-left: 4px; }
 

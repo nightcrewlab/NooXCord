@@ -10,7 +10,7 @@ import fastifyStatic from "@fastify/static";
 import { WebSocketServer } from "ws";
 import {
   APP_VERSION, CLOSE, LIMITS, MAX_FRAME_CHARS, P, PING_INTERVAL_MS, has,
-  type ClientFrame, type HostInfo, type IceServer, type MethodName,
+  type AuthResponse, type ClientFrame, type HostInfo, type IceServer, type MethodName,
 } from "@nooxcord/shared";
 import type { Client } from "@libsql/client";
 import { Api } from "./api";
@@ -101,7 +101,7 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
 
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024, trustProxy: true });
 
-  // Token auth only (no cookies), so any origin may call the API: the desktop app loads from file:// or a dev server.
+  // Token auth only (the one cookie is read by "/api/auth/resume" alone), so any origin may call the API: the desktop app loads from file:// or a dev server.
   app.addHook("onRequest", async (req, reply) => {
     reply.header("access-control-allow-origin", "*");
     reply.header("x-content-type-options", "nosniff");
@@ -152,18 +152,41 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
   app.get("/api/info", async () => info);
 
   const authLimit = { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } };
-  app.post("/api/auth/register", authLimit, async (req) => {
+  /*
+   * The web client keeps its token in localStorage, which Safari wipes after a week without a visit (and
+   * some in-app browsers sooner): the guest had to type a name again every time. A cookie set by the
+   * server outlives that, so the same token also goes out as one and "/api/auth/resume" hands it back.
+   * HttpOnly + SameSite=Strict, only ever read by that route: the API itself stays bearer-only (and the
+   * "*" CORS above never exposes a credentialed answer to another origin).
+   */
+  const COOKIE = "nx_session";
+  const setCookie = (req: FastifyRequest, reply: FastifyReply, token: string | null) =>
+    reply.header("set-cookie", `${COOKIE}=${token ?? ""}; Path=/api/auth; HttpOnly; SameSite=Strict; Max-Age=${token ? 90 * 24 * 3600 : 0}${req.protocol === "https" ? "; Secure" : ""}`);
+  const remember = (req: FastifyRequest, reply: FastifyReply, res: AuthResponse): AuthResponse => { setCookie(req, reply, res.token); return res; };
+
+  app.post("/api/auth/register", authLimit, async (req, reply) => {
     if (!info.allowRegistration) fail("forbidden", "Bu sunucuda kayıt kapalı.");
-    return auth.register(req.body, req.headers["user-agent"]);
+    return remember(req, reply, await auth.register(req.body, req.headers["user-agent"]));
   });
-  app.post("/api/auth/guest", authLimit, async (req) => {
+  app.post("/api/auth/guest", authLimit, async (req, reply) => {
     if (!config.allowGuests) fail("forbidden", "Bu sunucuda misafir girişi kapalı.");
-    return auth.guest(req.body, req.headers["user-agent"], config.guestPassword);
+    return remember(req, reply, auth.guest(req.body, req.headers["user-agent"], config.guestPassword));
   });
-  app.post("/api/auth/login", authLimit, async (req) => auth.login(req.body, req.headers["user-agent"]));
-  app.post("/api/auth/logout", async (req) => {
+  app.post("/api/auth/login", authLimit, async (req, reply) => remember(req, reply, await auth.login(req.body, req.headers["user-agent"])));
+  app.post("/api/auth/resume", authLimit, async (req, reply) => {
+    const token = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0-9_-]{20,200})(?:;|$)`).exec(req.headers.cookie ?? "")?.[1];
+    const uid = auth.resolve(token);
+    const row = uid ? store.userRow(uid) : undefined;
+    if (!token || !row) {
+      if (req.headers.cookie?.includes(`${COOKIE}=`)) setCookie(req, reply, null);
+      return fail("unauthorized", "Oturum geçersiz.");
+    }
+    return remember(req, reply, { token, user: store.selfUser(row) });
+  });
+  app.post("/api/auth/logout", async (req, reply) => {
     const t = bearer(req);
     if (t) auth.logout(t);
+    setCookie(req, reply, null);
     return { ok: true };
   });
   app.get("/api/me", async (req) => store.selfUser(store.userRow(requireUser(req))!));

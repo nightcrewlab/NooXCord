@@ -53,6 +53,8 @@ export class HostHttp {
   login = (login: string, password: string) => this.req<AuthResponse>("POST", "/api/auth/login", { login, password });
   guest = (nickname: string, password?: string) => this.req<AuthResponse>("POST", "/api/auth/guest", { nickname, ...(password ? { password } : {}) });
   register = (nickname: string, email: string, password: string) => this.req<AuthResponse>("POST", "/api/auth/register", { nickname, email, password });
+  /** Web: the session the host's cookie still remembers after the browser dropped our stored token. */
+  resume = () => this.req<AuthResponse>("POST", "/api/auth/resume");
   logout = () => this.req<{ ok: true }>("POST", "/api/auth/logout");
   removeAvatar = () => this.req<SelfUser>("DELETE", "/api/me/avatar");
 

@@ -161,6 +161,12 @@ const LS = {
   set: (k: string, v: string | null) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* storage blocked */ } },
 };
 
+/** Web: the nickname this browser last joined a host with as a guest (joins again by itself, pre-fills the form). */
+export const guestName = {
+  get: (url: string): string | null => LS.get(`nx.guest:${url}`),
+  set: (url: string, name: string | null) => LS.set(`nx.guest:${url}`, name),
+};
+
 function webPlatform(): Platform {
   const fixed = import.meta.env.DEV ? (import.meta.env.VITE_NX_HOST as string | undefined) ?? "http://localhost:47820" : location.origin;
   return {

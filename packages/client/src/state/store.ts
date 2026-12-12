@@ -4,7 +4,7 @@ import {
   type Channel, type DmChannel, type EventName, type Events, type GuildState, type HostInfo, type Message, type PublicUser, type SelfUser,
 } from "@nooxcord/shared";
 import { HostConnection, HostHttp, RpcError, type ConnStatus } from "../net/connection";
-import { isEphemeralHost, platform } from "../platform";
+import { guestName, isEphemeralHost, platform } from "../platform";
 import { t } from "../i18n";
 
 export interface ChannelMessages {
@@ -113,6 +113,8 @@ export const useStore = create<Store>()((set, get) => {
     switch (e) {
       case "ready": {
         const d = raw as Events["ready"];
+        const host = get().hostUrl;
+        if (platform.kind === "web" && host) guestName.set(host, d.user.guest ? d.user.nickname : null);
         const guilds: Record<string, GuildState> = {};
         for (const g of d.guilds) guilds[g.guild.id] = g;
         const users: Record<string, PublicUser> = {};
@@ -316,6 +318,21 @@ export const useStore = create<Store>()((set, get) => {
     }
   }
 
+  /**
+   * Web: signs in again without asking. Browsers drop localStorage (Safari after a week without a visit),
+   * so first the session the host's cookie still holds, then the guest name this browser used last.
+   */
+  async function resume(http: HostHttp, info: HostInfo | null): Promise<string | null> {
+    if (platform.kind !== "web") return null;
+    let res = await http.resume().catch(() => null);
+    const nick = guestName.get(http.base);
+    if (!res && nick && info?.allowGuests && !info.guestPassword) res = await http.guest(nick).catch(() => null);
+    if (!res) return null;
+    await platform.hosts.setToken(http.base, res.token);
+    return res.token;
+  }
+  let resumedAt = 0;
+
   function startConnection(http: HostHttp) {
     get().conn?.close();
     const conn = new HostConnection(http);
@@ -327,8 +344,18 @@ export const useStore = create<Store>()((set, get) => {
       if (st === "auth_failed") {
         void platform.hosts.setToken(http.base, null);
         http.token = null;
-        set({ screen: "auth", conn: null, me: null });
-        get().toast(t("conn.sessionExpired"), "error");
+        // Once per minute at most: a host that refuses the fresh session too must not loop.
+        const again = Date.now() - resumedAt > 60_000 ? resume(http, get().hostInfo) : Promise.resolve(null);
+        resumedAt = Date.now();
+        void again.then((token) => {
+          if (get().http !== http || get().conn !== conn) return;
+          if (token) {
+            http.token = token;
+            return startConnection(http);
+          }
+          set({ screen: "auth", conn: null, me: null });
+          get().toast(t("conn.sessionExpired"), "error");
+        });
       }
     });
     conn.onPing((ms) => { if (get().conn === conn) set({ ping: ms }); });
@@ -348,7 +375,7 @@ export const useStore = create<Store>()((set, get) => {
         await platform.hosts.save({ url, name: info.name });
         await platform.hosts.setLast(url);
       }
-      const token = await platform.hosts.getToken(url);
+      const token = (await platform.hosts.getToken(url)) ?? (await resume(http, info));
       set({ ...initial, hostUrl: url, hostInfo: info, http, screen: token ? "app" : "auth", showMembers: get().showMembers });
       if (token) {
         http.token = token;
@@ -386,6 +413,7 @@ export const useStore = create<Store>()((set, get) => {
       conn?.close();
       await http?.logout().catch(() => {});
       if (hostUrl) await platform.hosts.setToken(hostUrl, null);
+      if (hostUrl) guestName.set(hostUrl, null);
       if (http) http.token = null;
       set({ ...initial, hostUrl, http, hostInfo: get().hostInfo, screen: "auth" });
     },

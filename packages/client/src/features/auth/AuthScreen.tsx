@@ -3,7 +3,7 @@ import { Icon } from "@nooxcord/icons";
 import { LIMITS } from "@nooxcord/shared";
 import { t } from "../../i18n";
 import { RpcError } from "../../net/connection";
-import { appJoinLink, platform } from "../../platform";
+import { appJoinLink, guestName, platform } from "../../platform";
 import { useStore } from "../../state/store";
 import { Button, Field } from "../../ui";
 import { Welcome, welcomeStyles as s } from "./Welcome";
@@ -26,8 +26,8 @@ export function AuthScreen() {
   const [mode, setMode] = useState<"login" | "register" | "guest">(platform.kind === "web" && hostInfo0?.allowGuests !== false ? "guest" : "login");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ login: "", nickname: "", email: "", password: "", guestPassword: "" });
   const http = useStore((st) => st.http);
+  const [form, setForm] = useState(() => ({ login: "", nickname: (http && guestName.get(http.base)) || "", email: "", password: "", guestPassword: "" }));
   const hostInfo = useStore((st) => st.hostInfo);
   const authenticated = useStore((st) => st.authenticated);
   const leaveHost = useStore((st) => st.leaveHost);
