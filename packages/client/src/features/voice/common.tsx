@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { inPip } from "../../media/pip";
 import { create } from "zustand";
 import type { VoiceState } from "@nooxcord/shared";
 import { t } from "../../i18n";
@@ -65,6 +66,29 @@ export function StreamVideo({ stream, muted, volume }: { stream: MediaStream; mu
     ref.current.muted = muted;
     ref.current.volume = Math.max(0, Math.min(1, volume));
   }, [muted, volume]);
+  // A live stream is never paused on purpose, but phones pause it: iPhone when its native fullscreen or
+  // picture-in-picture closes or the page goes to the background, any browser on a hardware media key.
+  // Resume while someone can see it (the page in front, or the video floating in PiP).
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    let recent: number[] = [];
+    const resume = () => {
+      if (!v.isConnected || !v.paused || !v.srcObject) return; // removed from the page: let it stop
+      if (document.visibilityState !== "visible" && !inPip(v)) return;
+      const now = performance.now();
+      recent = recent.filter((x) => now - x < 5000);
+      if (recent.length >= 3) return; // the browser keeps pausing it: do not fight
+      recent.push(now);
+      void v.play().catch(() => {});
+    };
+    v.addEventListener("pause", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      v.removeEventListener("pause", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, []);
   return <video ref={ref} autoPlay playsInline muted={muted} />;
 }
 

@@ -38,6 +38,13 @@ fs.writeFileSync(path.join(clientPublic, "favicon.svg"), small);
 fs.writeFileSync(path.join(clientPublic, "icon-192.png"), render(full, 192));
 fs.writeFileSync(path.join(clientPublic, "icon-512.png"), render(full, 512));
 fs.writeFileSync(path.join(clientPublic, "logo.svg"), full);
+// iOS home screen: Safari ignores SVG and manifest icons, wants an opaque square PNG and rounds it itself
+// (transparent corners would show as black) → full-bleed background, no own rounding or edge stroke.
+const fullBleed = full
+  .replace(/<rect x="8" y="8"[^>]*\/>/, '<rect width="512" height="512" fill="url(#bg)"/>')
+  .replace(/<rect x="9\.5"[^>]*\/>/, "");
+fs.writeFileSync(path.join(clientPublic, "apple-touch-icon.png"), render(fullBleed, 180));
+fs.writeFileSync(path.join(clientPublic, "icon-maskable-512.png"), render(fullBleed, 512));
 fs.writeFileSync(path.join(root, "packages/client/src/assets/logo.svg"), full);
 
 console.log("brand assets written:", sizes.join(","), "+ favicon, pwa icons");

@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useBack } from "../../ui/back";
 import { Icon } from "@nooxcord/icons";
 import { LIMITS, type Attachment, type Embed, type Message, type PublicUser } from "@nooxcord/shared";
 import { t } from "../../i18n";
@@ -147,6 +148,7 @@ function EditBox({ msg, onDone }: { msg: Message; onDone(): void }) {
 function AttachmentView({ a }: { a: Attachment }) {
   const http = useStore((st) => st.http);
   const [open, setOpen] = useState(false);
+  useBack(open, () => setOpen(false)); // phones: "back" closes the picture
   const url = a.url.startsWith("blob:") ? a.url : http?.url(a.url) ?? a.url;
   if (a.mime.startsWith("image/")) {
     const box = a.width && a.height ? fit(a.width, a.height, 420, 320) : { width: 320, height: 220 };

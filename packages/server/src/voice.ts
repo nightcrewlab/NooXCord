@@ -28,6 +28,8 @@ interface Peer {
   watching: Set<string>;
   /** Signals relayed in the current second (rate limit). */
   sig: { at: number; n: number };
+  /** When this peer's last "voice.ping" was relayed. */
+  pingAt: number;
 }
 
 interface Room {
@@ -298,7 +300,7 @@ export class Voice {
         muted: !!p.muted, deafened: !!p.deafened, suppressed: !has(perms, P.SPEAK),
         joinedAt: Date.now(), callSince: room.since, stream: null, camera: false,
       };
-      const peer: Peer = { userId: conn.userId, conn, room, state, watching: new Set(), sig: { at: 0, n: 0 } };
+      const peer: Peer = { userId: conn.userId, conn, room, state, watching: new Set(), sig: { at: 0, n: 0 }, pingAt: 0 };
       const peers = [...room.peers.values()].map((x) => x.state);
       room.peers.set(conn.userId, peer);
       this.peers.set(conn.userId, peer);
@@ -315,6 +317,17 @@ export class Voice {
 
     "voice.speaking": (conn, p) => {
       this.setSpeaking(this.peerOf(conn), p.speaking);
+      return null;
+    },
+
+    "voice.ping": (conn, p) => {
+      const peer = this.peerOf(conn);
+      const now = Date.now();
+      if (now - peer.pingAt < 2000) return null; // more often than anyone needs: dropped
+      peer.pingAt = now;
+      for (const other of peer.room.peers.values()) {
+        if (other !== peer) this.toConn(other.conn, "voice.ping", { userId: peer.userId, ms: p.ms });
+      }
       return null;
     },
 

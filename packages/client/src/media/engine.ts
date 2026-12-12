@@ -185,7 +185,6 @@ class VoiceEngine {
     const chName = useStore.getState().guilds[guildId]?.channels.find((c) => c.id === channelId)?.name ?? "NooXCord";
     startBackgroundCall(chName, {
       hangup: () => void this.leave(),
-      toggleMic: () => void this.setMuted(!useVoice.getState().muted),
       fixMic: () => void this.repairMic(),
       refreshVideo: () => void this.rewatchAll(),
     });
@@ -331,6 +330,12 @@ class VoiceEngine {
       case "voice.leave": {
         const d = raw as Events["voice.leave"];
         if (this.states.has(d.userId)) this.dropPeer(d.userId);
+        this.hostPings.delete(d.userId);
+        break;
+      }
+      case "voice.ping": {
+        const d = raw as Events["voice.ping"];
+        if (v.channelId && this.states.has(d.userId)) this.hostPings.set(d.userId, d.ms);
         break;
       }
     }
@@ -1264,16 +1269,53 @@ class VoiceEngine {
     try {
       const peers = await this.peerStats();
       if (!this.statsTimer) return;
-      const rtts = peers.filter((p) => p.state === "connected" && p.rttMs !== null).map((p) => p.rttMs!);
-      useCallStats.setState({ peers, ping: rtts.length ? Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length) : null });
+      this.shareHostPing(peers.length > 0);
+      useCallStats.setState({ peers, ping: this.ownPing(peers) });
     } finally {
       this.statsBusy = false;
     }
   }
 
+  /*
+   * "My ping". The round trip between two people is one number for both of them, so the plain average
+   * over the people in the channel rose for everyone as soon as one person's connection got slow, and
+   * nobody could tell whose it was. Each client therefore tells the others its round trip to the host
+   * ("voice.ping"); whatever the other side is slower by there is taken as theirs and left out of mine.
+   * Without their number (an older client) the round trip counts in full, as before.
+   */
+  private hostPings = new Map<string, number>();
+  private myHostPing: number | null = null;
+  private hostPingSentAt = 0;
+
+  private shareHostPing(anyone: boolean) {
+    const now = useStore.getState().ping;
+    if (now === null) return;
+    // smoothed: one late pong must not move everybody's chip
+    this.myHostPing = this.myHostPing === null ? now : this.myHostPing + 0.3 * (now - this.myHostPing);
+    if (!anyone || Date.now() - this.hostPingSentAt < 6000) return;
+    this.hostPingSentAt = Date.now();
+    this.conn?.call("voice.ping", { ms: Math.max(1, Math.round(this.myHostPing)) }).catch(() => {}); // an older host does not know it
+  }
+
+  private ownPing(peers: PeerStats[]): number | null {
+    const mine = this.myHostPing;
+    const parts: number[] = [];
+    for (const p of peers) {
+      if (p.state !== "connected" || p.rttMs === null) continue;
+      const theirs = this.hostPings.get(p.userId);
+      const extra = mine !== null && theirs !== undefined ? Math.max(0, theirs - mine) : 0;
+      // never below a fifth of the real round trip: the host pings are only a hint
+      parts.push(Math.max(1, p.rttMs * 0.2, p.rttMs - extra));
+    }
+    return parts.length ? Math.round(parts.reduce((a, b) => a + b, 0) / parts.length) : null;
+  }
+
   private stopStats() {
     if (this.statsTimer) clearInterval(this.statsTimer);
     this.statsTimer = null;
+    this.hostPings.clear();
+    this.myHostPing = null;
+    this.hostPingSentAt = 0;
     useCallStats.setState({ peers: [], ping: null });
   }
 

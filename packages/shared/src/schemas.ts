@@ -67,6 +67,8 @@ export const Methods = {
   "voice.join": z.object({ channelId: id, muted: z.boolean().optional(), deafened: z.boolean().optional() }),
   "voice.leave": z.object({}),
   "voice.speaking": z.object({ speaking: z.boolean() }),
+  /** My round trip to the host, for the others in my voice channel (relayed to them as is). */
+  "voice.ping": z.object({ ms: z.number().int().min(1).max(60_000) }),
   "voice.update": z.object({ muted: z.boolean().optional(), deafened: z.boolean().optional(), camera: z.boolean().optional() }),
   /** WebRTC offer/answer/ICE candidate for one other person in the same voice channel (relayed as is). */
   "rtc.signal": z.object({

@@ -79,6 +79,7 @@ export interface MethodResults {
   "voice.leave": null;
   "voice.update": VoiceState;
   "voice.speaking": null;
+  "voice.ping": null;
   "rtc.signal": null;
   "stream.start": VoiceState;
   "stream.stop": null;
@@ -116,6 +117,11 @@ export interface Events {
   "voice.state": VoiceState; // joined or changed (mute, stream, viewers)
   "voice.leave": { guildId: string; channelId: string; userId: string };
   "voice.speaking": { channelId: string; userIds: string[] };
+  /**
+   * Someone in your voice channel reports their round trip to the host. A round trip between two people
+   * is one number for both; this tells whose connection the delay comes from (the ping chip).
+   */
+  "voice.ping": { userId: string; ms: number };
   /** Your voice session ended on the server (other device joined, kicked, channel deleted). */
   "voice.ended": { reason: "replaced" | "removed" | "error" };
   /** WebRTC signalling from another person in your voice channel (see "rtc.signal"). */

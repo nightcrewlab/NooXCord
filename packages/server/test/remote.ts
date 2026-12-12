@@ -100,6 +100,15 @@ try {
   outsider.ws.close();
   ok("rtc.signal reaches the other person; strangers and bad descriptions rejected");
 
+  // Everyone's round trip to the host, for the ping chip: relayed to the others in the channel only.
+  await A.call("voice.ping", { ms: 42 });
+  const ping = await B.waitFor<Events["voice.ping"]>("voice.ping", (d) => d.userId === A.id);
+  assert.equal(ping.ms, 42);
+  await A.call("voice.ping", { ms: 900 }); // right after the last one: dropped, not an error
+  await rejects(A.call("voice.ping", { ms: 0 }), "bad_request");
+  await rejects(A.call("voice.ping", { ms: 12.5 }), "bad_request");
+  ok("voice.ping reaches the others in the channel; too frequent ones are dropped");
+
   // Camera state (media itself is P2P): guests may turn it on (VIDEO by default).
   const cam = await G.call<VoiceState>("voice.update", { camera: true });
   assert.equal(cam.camera, true);
