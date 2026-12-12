@@ -9,8 +9,9 @@ services:
     region: frankfurt
     # Only the server, the web client and what they need. Isolated linker: the hoisted one ignores
     # --filter and installs the whole workspace (Electron, mediasoup prototype → out of memory).
+    # No "corepack enable": Render's image ships pnpm (the version in package.json "packageManager")
+    # in a read-only directory, and corepack fails trying to replace it.
     buildCommand: >-
-      corepack enable &&
       pnpm install --frozen-lockfile --config.node-linker=isolated --filter "@nooxcord/server..." --filter "@nooxcord/client..." &&
       pnpm --filter @nooxcord/client build &&
       pnpm --filter @nooxcord/server build
