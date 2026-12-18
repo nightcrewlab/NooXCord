@@ -1304,12 +1304,15 @@ class VoiceEngine {
     this.shareHealth = null;
     const log = platform.media?.log;
     if (!log) return;
-    const prev = new Map<string, { frames: number; at: number }>();
+    const prev = new Map<string, { frames: number; at: number; bytes: number; encode: number }>();
     let lastSig = "", lastAt = 0, busy = false;
     type Stat = {
-      type: string; kind?: string; timestamp: number; framesPerSecond?: number; framesEncoded?: number;
+      type: string; id: string; kind?: string; timestamp: number; framesPerSecond?: number; framesEncoded?: number;
       frameHeight?: number; qualityLimitationReason?: string; encoderImplementation?: string; pliCount?: number; firCount?: number;
+      bytesSent?: number; targetBitrate?: number; totalEncodeTime?: number; nackCount?: number; fractionLost?: number;
+      selectedCandidatePairId?: string; availableOutgoingBitrate?: number; currentRoundTripTime?: number;
     };
+    const kbps = (bits: number | undefined) => (typeof bits === "number" ? `${Math.round(bits / 1000)}k` : "-");
     const tick = async () => {
       if (busy) return;
       busy = true;
@@ -1321,21 +1324,38 @@ class VoiceEngine {
           if (!link.sendsScreen || !sender) continue;
           const report = await sender.getStats().catch(() => null);
           if (!report) continue;
-          let layer = "-", impl = "";
+          let layer = "-", impl = "", rate = "", loss = "";
           report.forEach((s: Stat) => {
             if (s.type === "media-source" && s.kind === "video") cap = Math.max(cap, Math.round(s.framesPerSecond ?? 0));
+            // What the viewer reports back about this stream.
+            if (s.type === "remote-inbound-rtp" && s.kind === "video" && typeof s.fractionLost === "number") loss = ` loss ${Math.round(s.fractionLost * 100)}%`;
             if (s.type !== "outbound-rtp" || s.kind !== "video") return;
             const before = prev.get(link.userId);
-            const frames = s.framesEncoded ?? 0;
-            const fps = before && s.timestamp > before.at ? Math.round(((frames - before.frames) * 1000) / (s.timestamp - before.at)) : Math.round(s.framesPerSecond ?? 0);
-            prev.set(link.userId, { frames, at: s.timestamp });
+            const frames = s.framesEncoded ?? 0, bytes = s.bytesSent ?? 0, encode = s.totalEncodeTime ?? 0;
+            const span = before && s.timestamp > before.at ? s.timestamp - before.at : 0;
+            const fps = before && span ? Math.round(((frames - before.frames) * 1000) / span) : Math.round(s.framesPerSecond ?? 0);
+            prev.set(link.userId, { frames, at: s.timestamp, bytes, encode });
             layer = `${s.frameHeight ?? 0}p${fps}`;
             maxFps = Math.max(maxFps, fps);
             if (s.qualityLimitationReason && s.qualityLimitationReason !== "none") limits.add(s.qualityLimitationReason);
             pli += (s.pliCount ?? 0) + (s.firCount ?? 0);
             impl ||= s.encoderImplementation ?? "";
+            // Sent / what the encoder was asked for, and the time one frame takes to encode (a busy GPU shows here).
+            const sent = before && span && bytes >= before.bytes ? ((bytes - before.bytes) * 8000) / span : undefined;
+            const perFrame = before && frames > before.frames ? Math.round(((encode - before.encode) * 1000) / (frames - before.frames)) : null;
+            rate = ` ${kbps(sent)}/${kbps(s.targetBitrate)}${perFrame === null ? "" : ` enc ${perFrame}ms`} nack ${s.nackCount ?? 0}`;
           });
-          parts.push(`${nameOf(link.userId)}${impl ? `[${impl}]` : ""} ${layer}`);
+          // The sender's estimate of what the path to this viewer carries, and the round trip on it.
+          let path = "";
+          const whole = await link.pc.getStats().catch(() => null);
+          if (whole) {
+            const byId = new Map<string, Stat>();
+            whole.forEach((s: Stat) => byId.set(s.id, s));
+            const transport = [...byId.values()].find((s) => s.type === "transport" && s.selectedCandidatePairId);
+            const pair = transport?.selectedCandidatePairId ? byId.get(transport.selectedCandidatePairId) : undefined;
+            if (pair) path = ` avail ${kbps(pair.availableOutgoingBitrate)} rtt ${typeof pair.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : "-"}ms`;
+          }
+          parts.push(`${nameOf(link.userId)}${impl ? `[${impl}]` : ""} ${layer}${rate}${path}${loss}`);
         }
         if (!parts.length) return;
         const focus = document.hasFocus() ? "focus" : "nofocus";
