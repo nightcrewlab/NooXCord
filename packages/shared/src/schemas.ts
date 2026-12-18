@@ -64,7 +64,8 @@ export const Methods = {
   "role.delete": z.object({ roleId: id }),
   "member.setRoles": z.object({ guildId: id, userId: id, roleIds: z.array(id).max(50) }),
   "member.kick": z.object({ guildId: id, userId: id }),
-  "voice.join": z.object({ channelId: id, muted: z.boolean().optional(), deafened: z.boolean().optional() }),
+  /** resume: my socket dropped and came back; keep my voice session (stream, viewers, connections) if the host still holds it. */
+  "voice.join": z.object({ channelId: id, muted: z.boolean().optional(), deafened: z.boolean().optional(), resume: z.boolean().optional() }),
   "voice.leave": z.object({}),
   "voice.speaking": z.object({ speaking: z.boolean() }),
   /** My round trip to the host, for the others in my voice channel (relayed to them as is). */

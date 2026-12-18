@@ -11,13 +11,16 @@ import { fail, randomToken } from "./util";
  * Voice channels with peer-to-peer media (ADR 0003). The host never carries audio or video: it keeps
  * who is in which channel (VoiceState: mute, camera, stream, viewers, remote control) and relays WebRTC
  * signalling ("rtc.signal") between two people in the same channel. A user has at most one voice
- * session, bound to the socket that joined; when that socket closes the session ends.
+ * session, bound to the socket that joined. When that socket closes the session ends, unless it broke
+ * off (no closing handshake): media does not travel through the host, so the call itself is usually
+ * fine, and the seat is kept for RESUME_GRACE until the client is back ("voice.join" with resume).
  *
  * Permissions the host cannot enforce on media itself are enforced by the clients from the state it
  * publishes: nobody plays a voice marked "suppressed", screens go only to the stream's viewers.
  */
 
 const CALL_GRACE = 30_000;
+const RESUME_GRACE = 20_000;
 
 interface Peer {
   userId: string;
@@ -30,6 +33,8 @@ interface Peer {
   sig: { at: number; n: number };
   /** When this peer's last "voice.ping" was relayed. */
   pingAt: number;
+  /** Socket broke off: ends the session unless the client resumes it in time. */
+  lost: ReturnType<typeof setTimeout> | null;
 }
 
 interface Room {
@@ -82,10 +87,26 @@ export class Voice {
     return out;
   }
 
-  /** The socket closed: end that socket's voice session. */
-  connClosed(conn: Conn): void {
+  /**
+   * The socket closed. A clean close (app quit, page left) ends the voice session; one that broke off
+   * (1006) or that the client gave up as stuck (4000) keeps the seat for RESUME_GRACE.
+   */
+  connClosed(conn: Conn, code?: number): void {
     const peer = this.peers.get(conn.userId);
-    if (peer && peer.conn === conn) this.leave(peer);
+    if (!peer || peer.conn !== conn) return;
+    if (this.closed || (code !== 1006 && code !== 4000)) return this.leave(peer);
+    this.setSpeaking(peer, false);
+    // Nobody steers a screen through a dead socket.
+    if (peer.state.stream?.controllerId) this.setController(peer, null, "streamer offline");
+    for (const s of peer.room.peers.values()) if (s.state.stream?.controllerId === peer.userId) this.setController(s, null, "controller offline");
+    this.log(`[voice] ${this.name(peer.userId)} lost the connection to the host; seat kept for ${RESUME_GRACE / 1000} s`);
+    if (peer.lost) clearTimeout(peer.lost);
+    peer.lost = setTimeout(() => {
+      peer.lost = null;
+      if (this.peers.get(peer.userId) !== peer) return;
+      this.log(`[voice] ${this.name(peer.userId)} did not come back`);
+      this.leave(peer);
+    }, RESUME_GRACE);
   }
 
   /** Remove a user from voice in a guild (kick, ban, leave). */
@@ -253,6 +274,8 @@ export class Voice {
   }
 
   private leave(p: Peer, reason?: Events["voice.ended"]["reason"], silent = false): void {
+    if (p.lost) clearTimeout(p.lost);
+    p.lost = null;
     if (this.peers.get(p.userId) === p) this.peers.delete(p.userId);
     const room = p.room;
     room.peers.delete(p.userId);
@@ -292,6 +315,16 @@ export class Voice {
       if (this.closed || conn.ws.readyState !== 1) fail("bad_request", "Bağlantı kapandı.");
 
       const old = this.peers.get(conn.userId);
+      if (old && p.resume && old.conn !== conn && old.room.channelId === ch!.id) {
+        // Same person on a new socket after a drop (the old one may not even have closed here yet).
+        if (old.lost) clearTimeout(old.lost);
+        old.lost = null;
+        old.conn = conn;
+        old.state = { ...old.state, muted: p.muted ?? old.state.muted, deafened: p.deafened ?? old.state.deafened, suppressed: !has(perms, P.SPEAK) };
+        this.log(`[voice] ${this.name(conn.userId)} resumed in ${ch!.name}`);
+        this.broadcastState(old);
+        return { state: old.state, peers: [...old.room.peers.values()].filter((x) => x !== old).map((x) => x.state), iceServers, resumed: true };
+      }
       if (old) this.leave(old, old.conn === conn ? undefined : "replaced");
 
       const room = this.room(ch!.id, ch!.guildId);
@@ -300,7 +333,7 @@ export class Voice {
         muted: !!p.muted, deafened: !!p.deafened, suppressed: !has(perms, P.SPEAK),
         joinedAt: Date.now(), callSince: room.since, stream: null, camera: false,
       };
-      const peer: Peer = { userId: conn.userId, conn, room, state, watching: new Set(), sig: { at: 0, n: 0 }, pingAt: 0 };
+      const peer: Peer = { userId: conn.userId, conn, room, state, watching: new Set(), sig: { at: 0, n: 0 }, pingAt: 0, lost: null };
       const peers = [...room.peers.values()].map((x) => x.state);
       room.peers.set(conn.userId, peer);
       this.peers.set(conn.userId, peer);

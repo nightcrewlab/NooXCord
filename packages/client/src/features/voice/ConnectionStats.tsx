@@ -8,11 +8,10 @@ import { Avatar, Modal, cx } from "../../ui";
 import s from "./voice.module.css";
 
 /*
- * Ping chip and connection panel (CLAUDE.md §12.3). Media is peer to peer (ADR 0003), so there are two
- * different delays: the round trip to each person (what the voice actually travels) and the round trip
- * to the host (chat and call set-up only). The chip shows the first while someone is in the call with
- * me, otherwise the second; the panel shows both, and per person whether the two of us are connected
- * directly or through the TURN relay.
+ * Ping chip and connection panel (CLAUDE.md §12.3). The chip is my own ping: the round trip to the
+ * host, which moves only with my connection (as in Discord). Media is peer to peer (ADR 0003), so the
+ * panel also shows per person the round trip between the two of us, their own ping, and whether we
+ * are connected directly or through the TURN relay.
  */
 
 const pingClass = (ms: number | null): string | undefined => (ms === null ? undefined : ms < 100 ? s.pingGood : ms < 200 ? s.pingOk : s.pingBad);
@@ -22,11 +21,9 @@ const rate = (kbps: number | null): string => (kbps === null ? "–" : kbps >= 1
 
 /** My ping, as Discord shows it; a click opens the details. */
 export function PingButton({ icon }: { icon?: boolean }) {
-  const voicePing = useCallStats((x) => x.ping);
-  const serverPing = useStore((st) => st.ping);
+  const ping = useStore((st) => st.ping);
   const failed = useVoice((v) => Object.values(v.links).includes("failed"));
   const [open, setOpen] = useState(false);
-  const ping = voicePing ?? serverPing;
   const tip = ping === null ? t("stats.pingTipNone") : t("stats.pingTip", { n: ping });
   return (
     <>
@@ -40,7 +37,7 @@ export function PingButton({ icon }: { icon?: boolean }) {
 }
 
 export function ConnectionStats({ onClose }: { onClose: () => void }) {
-  const { peers, ping: voicePing } = useCallStats();
+  const { peers } = useCallStats();
   const serverPing = useStore((st) => st.ping);
   const relayOnly = useVoiceSettings((x) => x.relayOnly);
   useEffect(() => void voice.refreshStats(), []);
@@ -50,11 +47,6 @@ export function ConnectionStats({ onClose }: { onClose: () => void }) {
   return (
     <Modal title={t("stats.title")} onClose={onClose} medium>
       <div className={s.statTop}>
-        <div className={s.statBox}>
-          <div className={s.statLabel}>{t("stats.voicePing")}</div>
-          <div className={cx(s.statValue, pingClass(voicePing))}>{ms(voicePing)}</div>
-          <div className={s.statHint}>{t("stats.voicePingHint")}</div>
-        </div>
         <div className={s.statBox}>
           <div className={s.statLabel}>{t("stats.serverPing")}</div>
           <div className={cx(s.statValue, pingClass(serverPing))}>{ms(serverPing)}</div>
@@ -91,6 +83,7 @@ function PeerRow({ p }: { p: PeerStats }) {
   const connected = p.state === "connected";
   const path = p.state !== "connected" ? t(`stats.state.${p.state}`) : p.path ? `${t(`stats.path.${p.path}`)}${p.protocol ? ` · ${p.protocol.toUpperCase()}` : ""}` : "–";
   const cells: { label: string; value: string; className?: string }[] = [
+    { label: t("stats.theirPing"), value: ms(p.ownMs), className: pingClass(p.ownMs) },
     { label: t("stats.ping"), value: ms(p.rttMs), className: pingClass(p.rttMs) },
     { label: t("stats.loss"), value: p.lossPct === null ? "–" : `${p.lossPct}%`, className: lossClass(p.lossPct) },
     { label: t("stats.jitter"), value: ms(p.jitterMs) },

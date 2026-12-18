@@ -192,6 +192,11 @@ export class HostConnection {
     };
     ws.onclose = (ev) => {
       clearInterval(this.pingTimer);
+      // Desktop: why the socket went, in main.log (a drop used to leave no trace on this side).
+      if (!this.closedByUser) {
+        const now = Date.now();
+        platform.media?.log?.(`[ws] closed ${ev.code}${ev.reason ? ` "${ev.reason}"` : ""}${ev.wasClean ? "" : " unclean"} | last message ${now - this.lastRecv} ms ago | ${this.pingAt ? `ping unanswered for ${now - this.pingAt} ms` : "no ping pending"} | ping ${this.ping ?? "-"} ms | ${navigator.onLine ? "online" : "offline"} ${document.visibilityState}`);
+      }
       if (this.ws === ws) this.setPing(null);
       for (const [, p] of this.pending) {
         clearTimeout(p.timer);

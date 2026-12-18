@@ -250,6 +250,31 @@ try {
   await A.call("voice.leave", {});
   ok("call timer: same start for everyone, survives a quick rejoin");
 
+  // A socket that breaks off (no closing handshake) keeps its seat: media is P2P, the call is still fine.
+  const seatA = (await A.call<VoiceJoinResult>("voice.join", { channelId: vc })).state;
+  await B.call<VoiceJoinResult>("voice.join", { channelId: vc });
+  await A.call("stream.start", { width: 1280, height: 720, fps: 30, audio: false });
+  await B.call("stream.watch", { userId: A.id, watching: true });
+  const leavesBefore = B.count("voice.leave");
+  A.ws.terminate();
+  await sleep(300);
+  assert.equal(B.count("voice.leave"), leavesBefore);
+  const A2 = new Client(ra.token, "desktop");
+  await A2.connect();
+  const resumed = await A2.call<VoiceJoinResult>("voice.join", { channelId: vc, resume: true });
+  assert.equal(resumed.resumed, true);
+  assert.equal(resumed.state.joinedAt, seatA.joinedAt);
+  assert.deepEqual(resumed.state.stream?.viewers, [B.id]);
+  assert.deepEqual(resumed.peers.map((p) => p.userId), [B.id]);
+  await A2.call("rtc.signal", { to: B.id, gen: 7, candidate: null }); // the session answers to the new socket
+  assert.equal(B.count("voice.leave"), leavesBefore);
+  A2.ws.close(1000); // a clean close ends it at once
+  await B.waitFor<Events["voice.leave"]>("voice.leave", (d) => d.userId === A.id && B.count("voice.leave") > leavesBefore);
+  const fresh = await B.call<VoiceJoinResult>("voice.join", { channelId: vc, resume: true }); // nothing to resume on the same socket
+  assert.ok(!fresh.resumed);
+  await B.call("voice.leave", {});
+  ok("a broken socket keeps its voice session (stream, viewers) for the client to resume; a clean close ends it");
+
   for (const c of [A, B, W, G]) c.ws.close();
   await host.close();
   console.log(`\nREMOTE PASS (${passed} checks)`);

@@ -163,6 +163,8 @@ export interface VoiceJoinResult {
   /** Everyone else already in the channel (the newcomer opens a peer connection to each). */
   peers: VoiceState[];
   iceServers: IceServer[];
+  /** The session from before a dropped socket goes on: the peer connections are still good. */
+  resumed?: boolean;
 }
 
 /** Direct-message conversation between two users (not part of any guild). */

@@ -12,7 +12,7 @@ import { s } from "./strings";
 
 export interface NativeModule {
   loopbackStart(excludePid: number): { sampleRate: number; channels: number };
-  loopbackRead(): Float32Array;
+  loopbackReadInto(out: Float32Array): number;
   loopbackStop(): void;
   keyDown(vk: number): boolean;
   exclusiveFullscreen?(): boolean;
@@ -171,10 +171,13 @@ export function registerMediaIpc(getMain: () => BrowserWindow | null): void {
     }
     const { port1, port2 } = new MessageChannelMain();
     const owner = e.sender;
+    // One array the native side fills (it buffers 1 s at most); what goes to the renderer is a copy on
+    // the JS heap. An array made by the native side leaked in full, see loopback_read_into in lib.rs.
+    const scratch = new Float32Array(info.sampleRate * info.channels);
     const timer = setInterval(() => {
       if (owner.isDestroyed()) return stopAudio();
-      const pcm = native!.loopbackRead();
-      if (pcm.length) port1.postMessage(pcm);
+      const n = native!.loopbackReadInto(scratch);
+      if (n) port1.postMessage(scratch.slice(0, n));
     }, 10);
     audio = { port: port1, timer, owner };
     port1.start();

@@ -6,8 +6,8 @@ export interface LoopbackInfo {
 export interface NativeModule {
   /** Capture system audio, excluding the process tree of excludePid (WASAPI process loopback). */
   loopbackStart(excludePid: number): LoopbackInfo;
-  /** Drain captured interleaved float32 PCM. */
-  loopbackRead(): Float32Array;
+  /** Drain captured interleaved float32 PCM into `out`; returns the number of samples written. */
+  loopbackReadInto(out: Float32Array): number;
   loopbackStop(): void;
   /** GetAsyncKeyState for a Windows virtual-key code. */
   keyDown(vk: number): boolean;

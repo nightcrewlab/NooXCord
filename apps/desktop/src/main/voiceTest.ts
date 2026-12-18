@@ -258,6 +258,23 @@ export async function voiceSelfTest(): Promise<void> {
     const sends = await linksOf(a);
     check("A's screen goes to both viewers", sends[idb]?.screen === true && sends[idc]?.screen === true, JSON.stringify(sends));
 
+    // A's socket to the host drops and comes back: the call goes on (media is P2P), nothing is rebuilt.
+    const mark = `(() => { for (const l of window.__nx.voice.links.values()) l.pc.__kept = true; return window.__nx.voice.links.size; })()`;
+    await js(a, mark);
+    await js(c, mark);
+    await js(a, `window.__nx.useStore.getState().conn.ws.close(4000, "stale")`);
+    await sleep(4000);
+    const kept = `JSON.stringify({ st: window.__nx.useVoice.getState().status, pcs: [...window.__nx.voice.links.values()].map((l) => !!l.pc.__kept && l.pc.connectionState === "connected") })`;
+    const aKept = JSON.parse(await js<string>(a, kept)) as { st: string; pcs: boolean[] };
+    const cKept = JSON.parse(await js<string>(c, kept)) as { st: string; pcs: boolean[] };
+    const aStream = await js<number>(c, `(window.__nx.useStore.getState().guilds[${G}].voice.find(v => v.userId === ${JSON.stringify(ida)})?.stream?.viewers ?? []).length`);
+    const aSends = await linksOf(a);
+    const cTiles = await js<number>(c, `Object.values(window.__nx.useVoice.getState().watching).filter(Boolean).length`);
+    check("a dropped socket does not drop the call: same connections, stream and viewers stay",
+      aKept.st === "connected" && aKept.pcs.length === 2 && aKept.pcs.every(Boolean) && cKept.pcs.length === 2 && cKept.pcs.every(Boolean) &&
+      aStream === 2 && aSends[idb]?.screen === true && aSends[idc]?.screen === true && cTiles === 2,
+      `A ${JSON.stringify(aKept)} C ${JSON.stringify(cKept)} viewers ${aStream} tiles ${cTiles} ${JSON.stringify(aSends)}`);
+
     // Ping and connection statistics (CLAUDE.md §12.3): C is connected to A and B and watches both streams.
     type Peer = { userId: string; state: string; path: string | null; rttMs: number | null; downKbps: number | null; lossPct: number | null; videoIn: string | null };
     await js(c, `window.__nx.voice.peerStats()`);

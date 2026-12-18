@@ -413,7 +413,7 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
       clearTimeout(authTimer);
       if (stopping) return; // DB may already be closed
       if (conn) console.log(`[ws] ${store.userRow(conn.userId)?.nickname ?? conn.userId} disconnected (${code})`);
-      if (conn) media.connClosed(conn);
+      if (conn) media.connClosed(conn, code);
       if (conn && hub.remove(conn)) {
         const row = store.userRow(conn.userId);
         if (row) hub.toUsers(store.relatedUserIds(conn.userId), "user.update", store.publicUser(row), conn.userId);

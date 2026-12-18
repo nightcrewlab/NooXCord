@@ -39,6 +39,8 @@ export interface PeerStats {
   protocol: string | null;
   /** Round trip to this person in ms. */
   rttMs: number | null;
+  /** Their own ping (round trip to the host) as they report it; null from an older client. */
+  ownMs: number | null;
   /** Share of their packets that never arrived since the last sample, in percent. */
   lossPct: number | null;
   jitterMs: number | null;
@@ -147,9 +149,9 @@ function softClip(): Float32Array<ArrayBuffer> {
 
 /**
  * Connection quality while in a call, sampled every 2 s (its own store: it changes far more often
- * than the call state). `ping` is the average round trip to the people in the call, null while alone.
+ * than the call state).
  */
-export const useCallStats = create<{ peers: PeerStats[]; ping: number | null }>()(() => ({ peers: [], ping: null }));
+export const useCallStats = create<{ peers: PeerStats[] }>()(() => ({ peers: [] }));
 const STATS_MS = 2000;
 
 const MIC = 0, CAM = 1, SCREEN = 2, SCREEN_AUDIO = 3;
@@ -261,18 +263,33 @@ class VoiceEngine {
     remote.bind(conn);
   }
 
-  /** Joins on the host, then connects to everyone already there. */
-  private async connect(conn: HostConnection, channelId: string, seq: number): Promise<void> {
+  /**
+   * Joins on the host, then connects to everyone already there. With `resume` (the socket dropped and
+   * is back) the host is asked to carry the old session on; true when it did: media never went through
+   * the host, so the peer connections, my stream and what I watch are all still running.
+   */
+  private async connect(conn: HostConnection, channelId: string, seq: number, resume = false): Promise<boolean> {
     const { muted, deafened } = useVoice.getState();
-    this.joined = false;
-    this.early = [];
-    const res = await conn.call("voice.join", { channelId, muted, deafened });
+    if (!resume) {
+      this.joined = false;
+      this.early = [];
+    }
+    const res = await conn.call("voice.join", resume ? { channelId, muted, deafened, resume: true } : { channelId, muted, deafened });
     if (seq !== this.seq) {
       conn.call("voice.leave", {}).catch(() => {});
-      return;
+      return false;
     }
     this.iceServers = res.iceServers;
     this.myState = res.state;
+    if (res.resumed) {
+      this.resumeWith(res.peers);
+      return true;
+    }
+    if (resume) {
+      // The host no longer had the session (too late, or it restarted): everybody connects anew.
+      setV({ status: "reconnecting" });
+      this.closeLinks();
+    }
     this.states.clear();
     for (const p of res.peers) this.states.set(p.userId, p);
     this.joined = true;
@@ -283,6 +300,34 @@ class VoiceEngine {
     const early = this.early;
     this.early = [];
     for (const d of early) void this.onSignal(d);
+    return false;
+  }
+
+  /** The session goes on after a dropped socket: catch up on what changed in the channel meanwhile. */
+  private resumeWith(peers: VoiceState[]) {
+    const here = new Set(peers.map((p) => p.userId));
+    for (const id of [...this.states.keys()]) if (!here.has(id)) this.dropPeer(id);
+    for (const s of peers) {
+      const old = this.states.get(s.userId);
+      this.states.set(s.userId, s);
+      if (!old || old.joinedAt !== s.joinedAt || !this.links.has(s.userId)) {
+        // Came (or came back) while I was away.
+        setV((x) => ({ links: { ...x.links, [s.userId]: "connecting" } }));
+        this.meet(s.userId, true);
+        continue;
+      }
+      this.syncCam(s.userId);
+      if (s.userId in useVoice.getState().watching) {
+        if (!s.stream) this.forgetWatch(s.userId);
+        else this.refreshWatch(s.userId);
+      }
+    }
+    this.joined = true;
+    this.applyDeafen();
+    this.syncScreenSenders();
+    setV({ status: "connected" });
+    // The host cleared my speaking ring when the socket dropped.
+    if (useVoice.getState().selfSpeaking) this.conn?.call("voice.speaking", { speaking: true }).catch(() => {});
   }
 
   /** Close everything local; tell the server unless the session is already gone. */
@@ -391,16 +436,19 @@ class VoiceEngine {
     const watching = Object.keys(useVoice.getState().watching);
     const share = this.screenStream && this.shareOpts ? this.shareOpts : null;
     const cam = !!this.camStream;
+    const me = useStore.getState().me?.id ?? "";
     const seq = ++this.seq;
-    setV({ status: "reconnecting" });
-    this.closeLinks();
     try {
-      await this.connect(conn, channelId, seq);
+      const resumed = await this.connect(conn, channelId, seq, true);
       if (seq !== this.seq) return;
       this.applyMic();
-      if (share) await this.announceStream(share.preset).catch(() => this.stopScreenLocal());
-      if (cam) await conn.call("voice.update", { camera: true }).catch(() => this.stopCameraLocal());
-      for (const uid of watching) await this.watch(uid).catch(() => this.forgetWatch(uid));
+      // A resumed session still has my stream, my camera and what I watch; only fill in what is missing.
+      if (share && !(resumed && this.myState?.stream)) await this.announceStream(share.preset).catch(() => this.stopScreenLocal());
+      if (cam && !(resumed && this.myState?.camera)) await conn.call("voice.update", { camera: true }).catch(() => this.stopCameraLocal());
+      for (const uid of watching) {
+        if (resumed && this.states.get(uid)?.stream?.viewers.includes(me)) continue;
+        if (uid in useVoice.getState().watching) await this.watch(uid).catch(() => this.forgetWatch(uid));
+      }
     } catch {
       if (seq === this.seq) {
         await this.teardown(false);
@@ -503,6 +551,8 @@ class VoiceEngine {
       const early = link.outbox ?? [];
       link.outbox = null;
       for (const c of early) this.signal(userId, gen, { candidate: c });
+      // An offer that is never answered (it or the answer got lost with a dropped socket) would wait forever.
+      link.lostTimer = setTimeout(() => { if (!link.pc.remoteDescription) this.linkFailed(link); }, 12_000);
     } catch (e) {
       console.warn("[voice] offer failed", e);
       this.linkFailed(link);
@@ -1366,53 +1416,34 @@ class VoiceEngine {
       const peers = await this.peerStats();
       if (!this.statsTimer) return;
       this.shareHostPing(peers.length > 0);
-      useCallStats.setState({ peers, ping: this.ownPing(peers) });
+      useCallStats.setState({ peers });
     } finally {
       this.statsBusy = false;
     }
   }
 
   /*
-   * "My ping". The round trip between two people is one number for both of them, so the plain average
-   * over the people in the channel rose for everyone as soon as one person's connection got slow, and
-   * nobody could tell whose it was. Each client therefore tells the others its round trip to the host
-   * ("voice.ping"); whatever the other side is slower by there is taken as theirs and left out of mine.
-   * Without their number (an older client) the round trip counts in full, as before.
+   * Everybody's own ping is their round trip to the host, as in Discord: it moves only with that
+   * person's connection. (The round trip between two people is one number for both of them, so a chip
+   * built from it rose for everyone as soon as one connection got slow.) Each client tells the others
+   * its number ("voice.ping"), shown per person in the connection panel.
    */
   private hostPings = new Map<string, number>();
-  private myHostPing: number | null = null;
   private hostPingSentAt = 0;
 
   private shareHostPing(anyone: boolean) {
-    const now = useStore.getState().ping;
-    if (now === null) return;
-    // smoothed: one late pong must not move everybody's chip
-    this.myHostPing = this.myHostPing === null ? now : this.myHostPing + 0.3 * (now - this.myHostPing);
-    if (!anyone || Date.now() - this.hostPingSentAt < 6000) return;
+    const mine = useStore.getState().ping;
+    if (mine === null || !anyone || Date.now() - this.hostPingSentAt < 6000) return;
     this.hostPingSentAt = Date.now();
-    this.conn?.call("voice.ping", { ms: Math.max(1, Math.round(this.myHostPing)) }).catch(() => {}); // an older host does not know it
-  }
-
-  private ownPing(peers: PeerStats[]): number | null {
-    const mine = this.myHostPing;
-    const parts: number[] = [];
-    for (const p of peers) {
-      if (p.state !== "connected" || p.rttMs === null) continue;
-      const theirs = this.hostPings.get(p.userId);
-      const extra = mine !== null && theirs !== undefined ? Math.max(0, theirs - mine) : 0;
-      // never below a fifth of the real round trip: the host pings are only a hint
-      parts.push(Math.max(1, p.rttMs * 0.2, p.rttMs - extra));
-    }
-    return parts.length ? Math.round(parts.reduce((a, b) => a + b, 0) / parts.length) : null;
+    this.conn?.call("voice.ping", { ms: Math.max(1, Math.round(mine)) }).catch(() => {}); // an older host does not know it
   }
 
   private stopStats() {
     if (this.statsTimer) clearInterval(this.statsTimer);
     this.statsTimer = null;
     this.hostPings.clear();
-    this.myHostPing = null;
     this.hostPingSentAt = 0;
-    useCallStats.setState({ peers: [], ping: null });
+    useCallStats.setState({ peers: [] });
   }
 
   /**
@@ -1425,7 +1456,7 @@ class VoiceEngine {
     const out: PeerStats[] = [];
     for (const link of [...this.links.values()]) {
       const row: PeerStats = {
-        userId: link.userId, state: ui[link.userId] ?? "connecting", path: null, protocol: null, rttMs: null, lossPct: null, jitterMs: null,
+        userId: link.userId, state: ui[link.userId] ?? "connecting", path: null, protocol: null, rttMs: null, ownMs: this.hostPings.get(link.userId) ?? null, lossPct: null, jitterMs: null,
         upKbps: null, downKbps: null, videoIn: null, videoOut: null,
       };
       out.push(row);
