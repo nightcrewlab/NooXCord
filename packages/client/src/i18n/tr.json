@@ -87,6 +87,8 @@
   "chat.replyingTo": "kullanıcısına yanıt veriliyor",
   "chat.editing": "Mesaj düzenleniyor · Esc ile vazgeç, Enter ile kaydet",
   "chat.attach": "Dosya ekle",
+  "chat.dropTitle": "Dosyaları buraya bırak",
+  "chat.dropDesc": "Dosyalar mesajına eklenir, göndermeden önce bakabilirsin",
   "chat.send": "Gönder",
   "chat.typing1": "{a} yazıyor…",
   "chat.typing2": "{a} ve {b} yazıyor…",

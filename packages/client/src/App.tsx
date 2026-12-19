@@ -21,7 +21,7 @@ if (platform.app) {
   let last = "";
   const push = () => {
     const v = useVoice.getState();
-    const st = { inVoice: !!v.channelId, muted: v.muted, deafened: v.deafened, live: !!v.sharing };
+    const st = { inVoice: !!v.channelId, muted: v.muted, deafened: v.deafened, live: !!v.sharing, speaking: !!v.channelId && v.selfSpeaking };
     const key = JSON.stringify(st);
     if (key !== last) app.setTrayState(st); // the voice store also changes for mic levels: send only real changes
     last = key;

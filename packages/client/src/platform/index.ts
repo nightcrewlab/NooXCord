@@ -36,7 +36,7 @@ export interface UpdateState {
   error?: string;
 }
 
-export interface TrayState { inVoice: boolean; muted: boolean; deafened: boolean; live: boolean }
+export interface TrayState { inVoice: boolean; muted: boolean; deafened: boolean; live: boolean; speaking: boolean }
 
 /** What the in-game overlay shows (desktop). */
 export interface OverlayMember {

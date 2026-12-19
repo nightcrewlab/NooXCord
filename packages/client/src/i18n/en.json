@@ -87,6 +87,8 @@
   "chat.replyingTo": "replying to",
   "chat.editing": "Editing message · Esc to cancel, Enter to save",
   "chat.attach": "Attach files",
+  "chat.dropTitle": "Drop files here",
+  "chat.dropDesc": "Files are added to your message, you can check them before sending",
   "chat.send": "Send",
   "chat.typing1": "{a} is typing…",
   "chat.typing2": "{a} and {b} are typing…",
