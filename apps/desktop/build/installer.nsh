@@ -6,6 +6,17 @@ LangString nxOldWindows 1033 "NooXCord needs Windows 10 version 2004 (build 1904
 LangString nxDeleteData 1055 "Kullanıcı verileri de silinsin mi?$\r$\n(Oturumlar, ayarlar ve kayıtlar: %APPDATA%\NooXCord)"
 LangString nxDeleteData 1033 "Also delete user data?$\r$\n(Sessions, settings and logs: %APPDATA%\NooXCord)"
 
+; Updates never show the setup wizard. electron-updater passes --updated; builds up to 0.8.8 started the
+; installer without /S (quitAndInstall() defaults), so force silent mode here too. Their call also passes
+; --force-run, and the assisted installer starts the app after a silent install when --force-run is set.
+; preInit runs first in .onInit (before the single-instance and install-mode checks), where SetSilent is allowed.
+!macro preInit
+  ${If} ${isUpdated}
+  ${AndIfNot} ${Silent}
+    SetSilent silent
+  ${EndIf}
+!macroend
+
 !macro customInit
   ${IfNot} ${AtLeastBuild} 19041
     MessageBox MB_YESNO|MB_ICONEXCLAMATION "$(nxOldWindows)" /SD IDYES IDYES nxWinOk

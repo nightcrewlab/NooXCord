@@ -86,7 +86,8 @@ function registerUpdateIpc(): void {
   ipcMain.handle("updates:install", () => {
     if (update.status !== "ready" || !updater) return;
     markQuitting();
-    updater.quitAndInstall();
+    // Silent install (NSIS /S, no setup wizard), then start the app again (--force-run).
+    updater.quitAndInstall(true, true);
   });
   // Quietly check shortly after start and then every 6 hours.
   if (canUpdate() && !process.env.NX_SELFTEST) {
