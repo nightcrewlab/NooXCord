@@ -30,7 +30,8 @@ export function iceConfig(env: NodeJS.ProcessEnv, log: (...a: unknown[]) => void
   if (env.TURN_URLS && env.TURN_USERNAME && env.TURN_CREDENTIAL) {
     base.push({ urls: env.TURN_URLS.split(",").map((s) => s.trim()).filter(Boolean), username: env.TURN_USERNAME, credential: env.TURN_CREDENTIAL });
   }
-  const keyId = env.CLOUDFLARE_TURN_KEY_ID, token = env.CLOUDFLARE_TURN_API_TOKEN;
+  // Dashboards paste values into multi-line fields: a trailing newline in the key id turns the URL into a 404.
+  const keyId = env.CLOUDFLARE_TURN_KEY_ID?.trim(), token = env.CLOUDFLARE_TURN_API_TOKEN?.trim();
   if (!keyId || !token) {
     log(`[ice] ${base.length > DEFAULT_STUN.length ? "STUN + TURN" : "STUN only (no TURN relay configured)"}`);
     return async () => base;
@@ -45,7 +46,10 @@ export function iceConfig(env: NodeJS.ProcessEnv, log: (...a: unknown[]) => void
       body: JSON.stringify({ ttl: CF_TTL }),
       signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) throw new Error(`Cloudflare TURN ${res.status}`);
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
+      throw new Error(`Cloudflare TURN ${res.status} (key id ${keyId.length} chars)${detail ? `: ${detail}` : ""}`);
+    }
     const body = (await res.json()) as { iceServers?: unknown };
     const raw = Array.isArray(body.iceServers) ? body.iceServers : [body.iceServers];
     const list = raw.filter(isIce);
