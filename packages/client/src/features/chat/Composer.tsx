@@ -23,8 +23,7 @@ interface Upload {
 let upSeq = 0;
 const drafts = new Map<string, string>();
 
-/** `dropRef` receives the function that attaches files: the whole channel view is the drop target. */
-export function Composer({ channel, gs, replyTo, clearReply, onEditLast, dropRef }: { channel: Channel; gs: GuildState; replyTo: Message | null; clearReply(): void; onEditLast(): void; dropRef: React.MutableRefObject<((files: File[]) => void) | null> }) {
+export function Composer({ channel, gs, replyTo, clearReply, onEditLast }: { channel: Channel; gs: GuildState; replyTo: Message | null; clearReply(): void; onEditLast(): void }) {
   const http = useStore((st) => st.http);
   const conn = useStore((st) => st.conn);
   const users = useStore((st) => st.users);
@@ -34,6 +33,7 @@ export function Composer({ channel, gs, replyTo, clearReply, onEditLast, dropRef
   const toast = useStore((st) => st.toast);
   const [text, setText] = useState(() => drafts.get(channel.id) ?? "");
   const [uploads, setUploads] = useState<Upload[]>([]);
+  const [drag, setDrag] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const lastTyping = useRef(0);
   const canSend = has(gs.myPerms, P.SEND_MESSAGES);
@@ -86,12 +86,6 @@ export function Composer({ channel, gs, replyTo, clearReply, onEditLast, dropRef
     });
   }
 
-  // Every render: addFiles closes over the current uploads (attachment limit).
-  useEffect(() => {
-    dropRef.current = canSend && canAttach ? (files) => { addFiles(files); ref.current?.focus(); } : null;
-    return () => { dropRef.current = null; };
-  });
-
   const busy = uploads.some((u) => !u.result && !u.error);
   function submit() {
     const content = text.trim();
@@ -141,8 +135,13 @@ export function Composer({ channel, gs, replyTo, clearReply, onEditLast, dropRef
   }
 
   return (
-    <div className={s.composer}>
-      <div className={s.box}>
+    <div
+      className={s.composer}
+      onDragOver={(e) => { if (canAttach && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
+      onDragLeave={() => setDrag(false)}
+      onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}
+    >
+      <div className={cx(s.box, drag && s.drag)}>
         {replyTo && (
           <div className={s.bar}>
             <Icon name="reply" size={16} />

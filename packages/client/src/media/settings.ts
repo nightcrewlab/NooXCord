@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { StreamPreset } from "@nooxcord/shared";
 import type { NoiseMode } from "./denoise";
 
-export type StreamCodec = "auto" | "h265" | "av1" | "vp9" | "h264";
+export type StreamCodec = "auto" | "av1" | "vp9" | "h264";
 
 /** Per-device voice preferences, kept in localStorage. */
 export interface VoiceSettings {
@@ -22,29 +22,21 @@ export interface VoiceSettings {
   /** Microphone noise suppression: browser built-in, RNNoise or GTCRN (media/denoise.ts). */
   noiseMode: NoiseMode;
   autoGainControl: boolean;
-  /** Per-user playback volume 0–MAX_USER_VOLUME (1 = 100 %; above that is a boost); "stream:<id>" keys 0–1. */
+  /** Per-user playback volume 0–2 (1 = 100 %). */
   volumes: Record<string, number>;
   streamPreset: StreamPreset;
   contentHint: "motion" | "detail";
   streamAudio: boolean;
-  /** Screen stream codec (automatic = H.265 with a hardware encoder, else H.264). */
+  /** Tunnel-mode viewers of my stream get the full quality layer (else the small one). */
+  streamTunnelHigh: boolean;
+  /** Screen stream codec: automatic = AV1 / VP9 when the GPU encodes it, else H.264. */
   streamCodec: StreamCodec;
-  /** Stream video bitrate limit per viewer in bit/s; null = the quality preset's own. */
-  streamBitrate: number | null;
-  /**
-   * Hide my IP address from the people I talk to: connect only through the host's TURN relay
-   * (ignored while the host has none). Costs some latency.
-   */
-  relayOnly: boolean;
   /** Theater view (watching a stream): the participant strip under it is collapsed. */
   stripHidden: boolean;
   overlay: boolean;
   /** Tones when people join / leave my voice channel or mute / deafen. */
   voiceSounds: boolean;
 }
-
-/** How far one person can be turned up (300 %). */
-export const MAX_USER_VOLUME = 3;
 
 const KEY = "nx.voice";
 const defaults: VoiceSettings = {
@@ -63,9 +55,8 @@ const defaults: VoiceSettings = {
   streamPreset: "standard",
   contentHint: "motion",
   streamAudio: true,
+  streamTunnelHigh: false,
   streamCodec: "auto",
-  streamBitrate: null,
-  relayOnly: false,
   stripHidden: false,
   overlay: true,
   voiceSounds: true,

@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { inPip } from "../../media/pip";
 import { create } from "zustand";
 import type { VoiceState } from "@nooxcord/shared";
 import { t } from "../../i18n";
 import { useVoice, voice } from "../../media/engine";
-import { MAX_USER_VOLUME, useVoiceSettings } from "../../media/settings";
+import { useVoiceSettings } from "../../media/settings";
 import { useStore } from "../../state/store";
 import s from "./voice.module.css";
 
@@ -66,29 +65,6 @@ export function StreamVideo({ stream, muted, volume }: { stream: MediaStream; mu
     ref.current.muted = muted;
     ref.current.volume = Math.max(0, Math.min(1, volume));
   }, [muted, volume]);
-  // A live stream is never paused on purpose, but phones pause it: iPhone when its native fullscreen or
-  // picture-in-picture closes or the page goes to the background, any browser on a hardware media key.
-  // Resume while someone can see it (the page in front, or the video floating in PiP).
-  useEffect(() => {
-    const v = ref.current;
-    if (!v) return;
-    let recent: number[] = [];
-    const resume = () => {
-      if (!v.isConnected || !v.paused || !v.srcObject) return; // removed from the page: let it stop
-      if (document.visibilityState !== "visible" && !inPip(v)) return;
-      const now = performance.now();
-      recent = recent.filter((x) => now - x < 5000);
-      if (recent.length >= 3) return; // the browser keeps pausing it: do not fight
-      recent.push(now);
-      void v.play().catch(() => {});
-    };
-    v.addEventListener("pause", resume);
-    document.addEventListener("visibilitychange", resume);
-    return () => {
-      v.removeEventListener("pause", resume);
-      document.removeEventListener("visibilitychange", resume);
-    };
-  }, []);
   return <video ref={ref} autoPlay playsInline muted={muted} />;
 }
 
@@ -108,9 +84,7 @@ export function VolumePopover({ x, y, userId, name, onClose }: { x: number; y: n
   return createPortal(
     <div className={s.pop} ref={ref} style={{ left, top }} role="dialog" aria-label={t("voice.volume")}>
       <div className={s.popHead}><span>{t("voice.volume")} · {name}</span><span>{Math.round(vol * 100)}%</span></div>
-      {/* Up to 300 %; 100 % is a third of the way, so a dragged thumb snaps to it (arrow keys step freely). */}
-      <input type="range" min={0} max={MAX_USER_VOLUME * 100} step={1} value={Math.round(vol * 100)} autoFocus
-        onChange={(e) => { const v = Number(e.target.value); const cur = Math.round(vol * 100); voice.setUserVolume(userId, (Math.abs(v - cur) > 1 && Math.abs(v - 100) <= 6 ? 100 : v) / 100); }} />
+      <input type="range" min={0} max={100} step={1} value={Math.round(vol * 100)} onChange={(e) => voice.setUserVolume(userId, Number(e.target.value) / 100)} autoFocus />
     </div>,
     document.body,
   );

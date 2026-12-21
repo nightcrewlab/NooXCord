@@ -93,19 +93,11 @@ mod loopback {
         }
     }
 
-    /// Moves up to `out.len()` captured samples into `out`; returns how many.
-    pub fn read_into(out: &mut [f32]) -> usize {
+    pub fn read() -> Vec<f32> {
         let guard = CURRENT.lock().unwrap();
         match guard.as_ref() {
-            Some(c) => {
-                let mut buf = c.buf.lock().unwrap();
-                let n = out.len().min(buf.len());
-                for (dst, src) in out.iter_mut().zip(buf.drain(..n)) {
-                    *dst = src;
-                }
-                n
-            }
-            None => 0,
+            Some(c) => c.buf.lock().unwrap().drain(..).collect(),
+            None => Vec::new(),
         }
     }
 
@@ -135,21 +127,16 @@ pub fn loopback_start(exclude_pid: u32) -> Result<LoopbackInfo> {
     }
 }
 
-/// Drain captured interleaved float32 PCM into `out`; returns the number of samples written.
-///
-/// The caller owns the array on purpose. Returning a new one from a Vec leaked every block:
-/// Electron forbids external ArrayBuffers, and napi 2's copying fallback never frees the original
-/// (384 KB/s while a stream carried system audio: gigabytes in the main process within hours).
+/// Drain captured interleaved float32 PCM.
 #[napi]
-pub fn loopback_read_into(mut out: Float32Array) -> u32 {
+pub fn loopback_read() -> Float32Array {
     #[cfg(windows)]
     {
-        loopback::read_into(&mut out) as u32
+        Float32Array::new(loopback::read())
     }
     #[cfg(not(windows))]
     {
-        let _ = &mut out;
-        0
+        Float32Array::new(Vec::new())
     }
 }
 

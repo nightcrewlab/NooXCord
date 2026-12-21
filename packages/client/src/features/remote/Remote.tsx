@@ -59,7 +59,6 @@ export function RemoteSurface({ tileRef }: { tileRef: React.RefObject<HTMLDivEle
     <div
       ref={ref}
       className={s.surface}
-      data-noswipe=""
       tabIndex={0}
       aria-label={t("remote.clickToControl")}
       onFocus={() => setFocused(true)}

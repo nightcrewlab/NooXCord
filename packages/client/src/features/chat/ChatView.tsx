@@ -1,9 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { Icon } from "@nooxcord/icons";
 import { P, type Channel, type GuildState, type Message } from "@nooxcord/shared";
 import { t } from "../../i18n";
 import { DM_HOME, useStore } from "../../state/store";
-import { IconButton, cx } from "../../ui";
+import { IconButton } from "../../ui";
 import layout from "../layout/layout.module.css";
 import s from "./chat.module.css";
 import { Composer } from "./Composer";
@@ -43,11 +43,6 @@ export function ChatView({ guildId, channelId }: { guildId: string; channelId: s
     if (last) setEditing(last.id);
   }, [channel, me?.id]);
 
-  // Files can be dropped anywhere on the open channel, not only on the message box.
-  const dropRef = useRef<((files: File[]) => void) | null>(null);
-  const [drag, setDrag] = useState(false);
-  const hasFiles = (e: React.DragEvent) => !!dropRef.current && e.dataTransfer.types.includes("Files");
-
   if (!gs && !isDm) return null;
   if (!channel || !gs) {
     return (
@@ -58,22 +53,7 @@ export function ChatView({ guildId, channelId }: { guildId: string; channelId: s
   }
 
   return (
-    <main
-      className={cx(layout.card, s.view)}
-      key={channel.id}
-      onDragOver={(e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDrag(true); } }}
-      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); }}
-      onDrop={(e) => { if (!hasFiles(e)) return; e.preventDefault(); setDrag(false); dropRef.current?.(Array.from(e.dataTransfer.files)); }}
-    >
-      {drag && (
-        <div className={s.dropZone}>
-          <div className={s.dropCard}>
-            <div className={s.dropIcon}><Icon name="upload" size={30} /></div>
-            <b>{t("chat.dropTitle")}</b>
-            <span>{t("chat.dropDesc")}</span>
-          </div>
-        </div>
-      )}
+    <main className={layout.card} key={channel.id}>
       <header className={s.head}>
         <Icon name={isDm ? "at" : "hash"} size={22} />
         <span className={s.headName}>{channel.name}</span>
@@ -82,7 +62,7 @@ export function ChatView({ guildId, channelId }: { guildId: string; channelId: s
         {!isDm && <IconButton icon="users" label={t("members.toggle")} aria-pressed={showMembers} onClick={toggleMembers} />}
       </header>
       <MessageList channel={channel} gs={gs} onReply={setReplyTo} editing={editing} setEditing={setEditing} />
-      <Composer channel={channel} gs={gs} replyTo={replyTo} clearReply={() => setReplyTo(null)} onEditLast={onEditLast} dropRef={dropRef} />
+      <Composer channel={channel} gs={gs} replyTo={replyTo} clearReply={() => setReplyTo(null)} onEditLast={onEditLast} />
     </main>
   );
 }

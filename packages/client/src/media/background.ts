@@ -6,11 +6,9 @@
  *    so the WebSocket and the tunnel-mode audio keep running.
  *  - Media Session: lock screen / Control Center shows the channel with a hang-up (where supported).
  *  - Back in front: AudioContexts that iOS interrupted are resumed, a microphone that iOS ended is reopened,
- *    watched streams that froze in the background are re-subscribed (not the ones that kept playing in
- *    picture-in-picture).
+ *    watched streams that froze in the background are re-subscribed.
  */
 import { audioContext, micContext } from "./level";
-import { onPipChange, pipActive } from "./pip";
 
 type AudioSessionType = "auto" | "playback" | "play-and-record" | "ambient" | "transient" | "transient-solo";
 type NavWithSession = Navigator & { audioSession?: { type: AudioSessionType } };
@@ -18,7 +16,6 @@ type NavWithSession = Navigator & { audioSession?: { type: AudioSessionType } };
 let keepAlive: HTMLAudioElement | null = null;
 let keepAliveUrl: string | null = null;
 let onVisible: (() => void) | null = null;
-let offPip: (() => void) | null = null;
 
 /** 1 s of 8 kHz 8-bit mono silence as a WAV blob URL (allowed by the CSP media-src blob:). */
 function silenceUrl(): string {
@@ -48,7 +45,16 @@ function setSession(type: AudioSessionType): void {
  * Call inside the join gesture (iOS starts media playback only from a tap).
  * `fixMic` reopens the microphone if iOS stopped it while in the background.
  */
-export function startBackgroundCall(channelName: string, actions: { hangup(): void; fixMic(): void; refreshVideo(): void }): void {
+/** Is a video playing picture-in-picture (standard API or Safari's presentation mode)? */
+function pipActive(): boolean {
+  if ((document as Document & { pictureInPictureElement?: Element | null }).pictureInPictureElement) return true;
+  for (const v of document.querySelectorAll("video")) {
+    if ((v as HTMLVideoElement & { webkitPresentationMode?: string }).webkitPresentationMode === "picture-in-picture") return true;
+  }
+  return false;
+}
+
+export function startBackgroundCall(channelName: string, actions: { hangup(): void; toggleMic(): void; fixMic(): void; refreshVideo(): void }): void {
   if (!isMobileWeb()) return;
   setSession("play-and-record");
   if (!keepAlive) {
@@ -66,10 +72,7 @@ export function startBackgroundCall(channelName: string, actions: { hangup(): vo
       ms.playbackState = "playing";
       const set = (a: string, fn: () => void) => { try { ms.setActionHandler(a as MediaSessionAction, fn); } catch { /* action unknown here */ } };
       set("hangup", actions.hangup);
-      // No "togglemicrophone" handler on purpose. Ours flipped the mute, and iOS (18.4+) seems to call
-      // it for its own capture changes too, not only for a button the user pressed: a home screen app
-      // sent to the background came back with a muted microphone open. Without a handler the system
-      // mutes the capture itself and our own mute stays what the user chose.
+      set("togglemicrophone", actions.toggleMic);
       // Pausing the silent loop from the lock screen would let iOS freeze the page: keep it going.
       set("pause", () => void keepAlive?.play().catch(() => {}));
       set("play", () => void keepAlive?.play().catch(() => {}));
@@ -77,21 +80,18 @@ export function startBackgroundCall(channelName: string, actions: { hangup(): vo
   }
 
   if (!onVisible) {
-    // iOS stops video decoding for a page in the background; the watched stream stays frozen on its
-    // last frame after coming back. Re-subscribing fixes it (fresh decoder + key frame), the same as
-    // the user pressing stop / watch. A video in picture-in-picture keeps decoding (iPhone moves a
-    // playing video there by itself on the way out, after the page is already hidden): re-subscribing
-    // would only blank the floating player, so the stream counts as alive until PiP ends.
-    let hiddenAt = 0, aliveAt = 0;
-    offPip = onPipChange(() => { if (hiddenAt) aliveAt = performance.now(); });
+    // iOS stops video decoding for a page in the background (unless a video is in PiP); the watched
+    // stream stays frozen on its last frame after coming back. Re-subscribing fixes it (fresh decoder +
+    // key frame), the same as the user pressing stop / watch.
+    let hiddenAt = 0, pipAtHide = false;
     onVisible = () => {
       if (document.visibilityState !== "visible") {
-        if (!hiddenAt) hiddenAt = aliveAt = performance.now();
+        if (!hiddenAt) { hiddenAt = performance.now(); pipAtHide = pipActive(); }
         return;
       }
-      const frozenFor = hiddenAt && !pipActive() ? performance.now() - aliveAt : 0;
+      const away = hiddenAt ? performance.now() - hiddenAt : 0;
       hiddenAt = 0;
-      if (frozenFor > 1000) actions.refreshVideo();
+      if (away > 1000 && !pipAtHide) actions.refreshVideo();
       // iOS leaves contexts "interrupted"/"suspended" after the background: resume (and the loop).
       try { audioContext(); micContext(); } catch { /* closed */ }
       void keepAlive?.play().catch(() => {});
@@ -110,8 +110,6 @@ export function stopBackgroundCall(): void {
     window.removeEventListener("pagehide", onVisible);
     onVisible = null;
   }
-  offPip?.();
-  offPip = null;
   if (keepAlive) {
     keepAlive.pause();
     keepAlive = null;

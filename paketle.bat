@@ -16,6 +16,15 @@ echo   NooXCord %VER% paketleniyor...
 echo ============================================
 echo.
 
+rem Dependencies first: a fresh copy (zip, clone) has no node_modules and vite cannot resolve imports.
+call pnpm install
+if errorlevel 1 (
+  echo.
+  echo [HATA] pnpm install basarisiz. Yukaridaki ciktiya bak.
+  pause
+  exit /b 1
+)
+
 call pnpm dist
 if errorlevel 1 (
   echo.

@@ -22,7 +22,6 @@
 .msg.first { margin-top: 12px; padding-top: 4px; }
 .msg.mention { background: linear-gradient(90deg, rgba(255, 122, 69, .13), rgba(255, 179, 71, .04)); box-shadow: inset 3px 0 0 var(--nx-accent); }
 .msg.pending { opacity: .55; }
-.msg.failed { opacity: 1; }
 .msg.failed .text { color: #ff7088; }
 .gutter { display: flex; justify-content: center; }
 .hoverTime { visibility: hidden; font-size: 11px; color: var(--nx-text-3); line-height: 22px; }
@@ -31,7 +30,6 @@
 .author { font-weight: 650; cursor: pointer; background: none; border: 0; padding: 0; color: var(--nx-text-1); font-size: 15px; }
 .author:hover { text-decoration: underline; }
 .time { font-size: 11.5px; color: var(--nx-text-3); font-variant-numeric: tabular-nums; }
-.text, .embedTitle, .embedDesc { -webkit-user-select: text; user-select: text; }
 .text { white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; line-height: 1.45; color: #dfe3ea; }
 .edited { font-size: 11px; color: var(--nx-text-3); margin-left: 4px; }
 
@@ -42,8 +40,6 @@
 
 .tools { position: absolute; right: 8px; top: -14px; display: none; gap: 2px; padding: 3px; background: var(--nx-bg-2); border: 1px solid var(--nx-edge); border-radius: 12px; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); z-index: 2; }
 .msg:hover .tools { display: flex; }
-/* a message that was not sent: retry / discard stay visible (no hover on touch screens) */
-.tools.toolsShown { display: flex; }
 
 .atts { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; align-items: flex-start; }
 .img { display: block; border-radius: var(--nx-radius-m); overflow: hidden; background: var(--nx-bg-2); cursor: zoom-in; border: 0; padding: 0; }
@@ -63,20 +59,10 @@
 .editBox { display: flex; flex-direction: column; gap: 4px; }
 .editHint { font-size: 12px; color: var(--nx-text-3); }
 
-/* Centred with margins, not a transform: the button's pressed state sets its own transform, which
-   replaced translateX(-50%) and threw the button half its width to the right while it was held. */
-.jump { position: absolute; left: 0; right: 0; bottom: 12px; width: max-content; max-width: calc(100% - 24px); margin: 0 auto; z-index: 3; }
+.jump { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 3; }
 
-/* files dragged over the open channel: the whole view is the drop target */
-.view { position: relative; }
-.dropZone { position: absolute; inset: 0; z-index: 20; pointer-events: none; display: grid; place-items: center; background: rgba(11, 13, 17, .72); backdrop-filter: blur(3px); animation: fade .12s; }
-.dropZone::before { content: ""; position: absolute; inset: 12px; border: 2px dashed var(--nx-accent); border-radius: var(--nx-radius-l); background: var(--nx-rings); opacity: .9; }
-.dropCard { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0 24px; text-align: center; color: var(--nx-text-2); font-size: 14px; }
-.dropCard b { font: 700 20px var(--nx-font-display); color: var(--nx-text-1); letter-spacing: -.01em; }
-.dropIcon { width: 64px; height: 64px; margin-bottom: 8px; border-radius: var(--nx-squircle); display: grid; place-items: center; background: linear-gradient(135deg, var(--nx-accent), var(--nx-accent-2)); color: #1a0e06; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35), var(--nx-glow); }
-
-/* composer: the top padding keeps the newest message clear of the box */
-.composer { flex: none; padding: 12px 14px 14px; }
+/* composer */
+.composer { flex: none; padding: 0 14px 14px; }
 .typing { height: 22px; font-size: 13px; color: var(--nx-text-2); padding: 2px 4px; display: flex; align-items: center; gap: 6px; }
 .dots { display: inline-flex; gap: 3px; }
 .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--nx-text-2); animation: blink 1.2s infinite; }
@@ -88,6 +74,7 @@
 .send { width: 36px; height: 36px; border-radius: 12px; }
 .send:not(:disabled), .send:not(:disabled):hover { background: linear-gradient(135deg, var(--nx-accent), var(--nx-accent-2)); color: #1a0e06; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35), var(--nx-glow); }
 .send:not(:disabled):hover { filter: brightness(1.08); }
+.box.drag { border-color: var(--nx-accent); box-shadow: 0 0 0 3px rgba(255, 122, 69, .15); }
 .bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; font-size: 13px; color: var(--nx-text-2); border-bottom: 1px solid var(--nx-line); }
 .bar b { color: var(--nx-text-1); }
 .bar > span { flex: 1; }
@@ -107,12 +94,3 @@
 .lightbox img { max-width: 92vw; max-height: 88vh; border-radius: 8px; box-shadow: 0 20px 60px rgba(0, 0, 0, .6); }
 .lightboxBar { position: fixed; top: 16px; right: 16px; display: flex; gap: 8px; }
 @keyframes fade { from { opacity: 0 } }
-
-@media (pointer: coarse) {
-  .textarea { font-size: 16px; } /* under 16 px iOS zooms the page on focus */
-}
-@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
-  .head { height: 42px; padding: 0 8px 0 14px; }
-  .composer { padding: 6px 8px 8px; }
-  .welcome { padding-top: 8px; }
-}

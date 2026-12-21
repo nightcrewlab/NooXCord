@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import type { IncomingHttpHeaders } from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import multipart from "@fastify/multipart";
 import rateLimit from "@fastify/rate-limit";
@@ -10,21 +10,19 @@ import fastifyStatic from "@fastify/static";
 import { WebSocketServer } from "ws";
 import {
   APP_VERSION, CLOSE, LIMITS, MAX_FRAME_CHARS, P, PING_INTERVAL_MS, has,
-  type AuthResponse, type ClientFrame, type HostInfo, type IceServer, type MethodName,
+  type ClientFrame, type HostInfo, type MethodName,
 } from "@nooxcord/shared";
-import type { Client } from "@libsql/client";
 import { Api } from "./api";
 import { Auth } from "./auth";
-import { Blobs, blobIdOf } from "./blobs";
-import { Db } from "./db";
+import { Db, SCHEMA_VERSION, fileVersion } from "./db";
+import { dailyBackup, prune, snapshot, type BackupInfo } from "./backup";
 import { Hub, type Conn } from "./hub";
+import { Media } from "./media";
 import { Store, mapAttachment } from "./store";
 import { proxyImage, setProxyKey } from "./unfurl";
 import { AppError, fail, httpStatus, newId } from "./util";
-import { Voice } from "./voice";
 
 export interface HostOptions {
-  /** Local working copy of the database (with Turso: rebuilt from Turso at every start). */
   dataDir: string;
   port: number;
   /** Interface to bind; default all interfaces. */
@@ -34,24 +32,23 @@ export interface HostOptions {
   name?: string;
   logger?: boolean;
   config?: Partial<HostConfig>;
-  /** Turso database the local copy mirrors (ADR 0003); none = local file only. */
-  remote?: Client;
-  /** STUN / TURN servers for voice (ice.ts); default public STUN only. */
-  iceServers?: () => Promise<IceServer[]>;
-  log?: (...a: unknown[]) => void;
 }
 
-/** Host-owner settings (environment variables on the server, never over the network). */
+/** Host-owner settings (set by the desktop app, never over the network). */
 export interface HostConfig {
   allowRegistration: boolean;
   allowGuests: boolean;
-  /** Optional shared password for browser guests (the host is on the public internet). */
+  /** Optional shared password for browser guests (recommended when a tunnel is open). */
   guestPassword: string | null;
+  /** The owner's open tunnel (shown to signed-in members as "switch to tunnel"), null when closed. */
+  tunnelUrl: string | null;
 }
 
 export interface RunningHost {
   port: number;
   setConfig(c: Partial<HostConfig>): void;
+  /** Snapshot of the database into dataDir/backups (keeps the newest 7). */
+  backup(tag?: string): BackupInfo;
   close(): Promise<void>;
 }
 
@@ -66,42 +63,50 @@ function sniffImage(buf: Buffer): string | null {
   return null;
 }
 
-/**
- * Address of the client behind the hosting proxy. Render's edge is Cloudflare, which always overwrites
- * CF-Connecting-IP, while X-Forwarded-For starts with whatever the client sent (so its first entry,
- * which `trustProxy` reports, can be faked to dodge the rate limits).
- */
-function clientIp(headers: IncomingHttpHeaders, fallback: string | undefined): string {
-  const cf = headers["cf-connecting-ip"];
-  if (typeof cf === "string" && cf.length > 0 && cf.length <= 45) return cf;
-  return fallback || "?";
+function readHead(file: string, n = 16): Buffer {
+  const fd = fs.openSync(file, "r");
+  try {
+    const b = Buffer.alloc(n);
+    const read = fs.readSync(fd, b, 0, n, 0);
+    return b.subarray(0, read);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export async function startHost(opts: HostOptions): Promise<RunningHost> {
-  const log = opts.log ?? ((...a: unknown[]) => console.log(...a));
-  fs.mkdirSync(opts.dataDir, { recursive: true });
+  const dirs = {
+    uploads: path.join(opts.dataDir, "uploads"),
+    avatars: path.join(opts.dataDir, "avatars"),
+    icons: path.join(opts.dataDir, "guild-icons"),
+  };
+  for (const d of [opts.dataDir, ...Object.values(dirs)]) fs.mkdirSync(d, { recursive: true });
+
   const dbFile = path.join(opts.dataDir, "nooxcord.db");
-  const db = opts.remote ? await Db.open(dbFile, opts.remote, log) : new Db(dbFile);
-  const blobs = new Blobs(db);
-  // Link-preview proxy key: in the database, so signed links survive restarts on a host without a disk.
-  let key = db.get<{ value: string }>("SELECT value FROM settings WHERE key = 'proxy_key'")?.value;
-  if (!key || !/^[0-9a-f]{64}$/.test(key)) {
-    key = randomBytes(32).toString("hex");
-    db.run("INSERT INTO settings (key, value) VALUES ('proxy_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key);
+  const backupsDir = path.join(opts.dataDir, "backups");
+  // Keep a copy of the old schema before migrating (e.g. the Faz 4 channels rebuild).
+  if (fs.existsSync(dbFile)) {
+    const v = fileVersion(dbFile);
+    if (v > 0 && v < SCHEMA_VERSION) snapshot(dbFile, backupsDir, `v${v}`);
   }
-  setProxyKey(Buffer.from(key, "hex"));
+  const db = new Db(dbFile);
+  const backupTimer = setInterval(() => { try { dailyBackup(db.raw, backupsDir); } catch (e) { console.error("[backup]", e); } }, 6 * 60 * 60_000);
+  try { dailyBackup(db.raw, backupsDir); } catch (e) { console.error("[backup]", e); }
+  const keyFile = path.join(opts.dataDir, "proxy.key");
+  if (!fs.existsSync(keyFile)) fs.writeFileSync(keyFile, randomBytes(32));
+  setProxyKey(fs.readFileSync(keyFile));
   const hub = new Hub();
   const store = new Store(db, hub.isOnline);
   const auth = new Auth(db, store);
-  const api = new Api(db, store, hub, blobs);
-  const config: HostConfig = { allowRegistration: true, allowGuests: true, guestPassword: null, ...opts.config };
-  const info: HostInfo = { name: opts.name ?? os.hostname(), version: APP_VERSION, allowRegistration: true, allowGuests: true, guestPassword: false, parts: true };
-  const syncInfo = () => Object.assign(info, { allowRegistration: config.allowRegistration, allowGuests: config.allowGuests, guestPassword: !!config.guestPassword });
+  const api = new Api(db, store, hub, dirs.uploads);
+  const config: HostConfig = { allowRegistration: true, allowGuests: true, guestPassword: null, tunnelUrl: null, ...opts.config };
+  const info: HostInfo = { name: opts.name ?? os.hostname(), version: APP_VERSION, allowRegistration: true, allowGuests: true, guestPassword: false, tunnelUrl: null, parts: true };
+  const syncInfo = () => Object.assign(info, { allowRegistration: config.allowRegistration, allowGuests: config.allowGuests, guestPassword: !!config.guestPassword, tunnelUrl: config.tunnelUrl });
   syncInfo();
 
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024, trustProxy: true });
 
-  // Token auth only (the one cookie is read by "/api/auth/resume" alone), so any origin may call the API: the desktop app loads from file:// or a dev server.
+  // Token auth only (no cookies), so any origin may call the API: the desktop app loads from file:// or a dev server.
   app.addHook("onRequest", async (req, reply) => {
     reply.header("access-control-allow-origin", "*");
     reply.header("x-content-type-options", "nosniff");
@@ -125,7 +130,7 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
     return reply.code(500).send({ code: "internal", msg: "Sunucu hatası." });
   });
 
-  await app.register(rateLimit, { global: false, keyGenerator: (req) => clientIp(req.headers, req.ip) });
+  await app.register(rateLimit, { global: false });
   await app.register(multipart, { limits: { fileSize: LIMITS.uploadMaxBytes, files: 1, fields: 4 } });
 
   const bearer = (req: FastifyRequest): string | undefined => {
@@ -134,93 +139,79 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
   };
   const requireUser = (req: FastifyRequest): string => auth.resolve(bearer(req)) ?? fail("unauthorized", "Oturum geçersiz.");
 
-  /** Reads the single multipart file into memory, enforcing a byte limit (files are kept in the database). */
-  async function readUpload(req: FastifyRequest, maxBytes: number) {
+  /** Saves the single multipart file to dir/name, enforcing a byte limit. */
+  async function saveUpload(req: FastifyRequest, dir: string, maxBytes: number) {
     const part = await req.file({ limits: { fileSize: maxBytes } });
     if (!part) fail("bad_request", "Dosya yok.");
-    const data = await part!.toBuffer();
-    if (part!.file.truncated) fail("bad_request", "Dosya çok büyük.");
+    const stored = newId();
+    const dest = path.join(dir, stored);
+    await pipeline(part!.file, fs.createWriteStream(dest));
+    if (part!.file.truncated) {
+      fs.rmSync(dest, { force: true });
+      fail("bad_request", "Dosya çok büyük.");
+    }
+    const size = fs.statSync(dest).size;
     const fields = part!.fields as Record<string, { value?: unknown } | undefined>;
     const num = (k: string) => {
       const v = Number(fields[k]?.value);
       return Number.isFinite(v) && v > 0 && v < 100_000 ? Math.round(v) : null;
     };
-    return { data, size: data.byteLength, name: part!.filename || "dosya", mime: part!.mimetype || "application/octet-stream", width: num("width"), height: num("height") };
+    return { stored, dest, size, name: part!.filename || "dosya", mime: part!.mimetype || "application/octet-stream", width: num("width"), height: num("height") };
   }
 
   // ---------- HTTP API ----------
-  app.get("/api/info", async () => info);
+  // The tunnel URL is for members only (ready / host.update), not for anyone probing the port.
+  app.get("/api/info", async () => ({ ...info, tunnelUrl: null }));
 
   const authLimit = { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } };
-  /*
-   * The web client keeps its token in localStorage, which Safari wipes after a week without a visit (and
-   * some in-app browsers sooner): the guest had to type a name again every time. A cookie set by the
-   * server outlives that, so the same token also goes out as one and "/api/auth/resume" hands it back.
-   * HttpOnly + SameSite=Strict, only ever read by that route: the API itself stays bearer-only (and the
-   * "*" CORS above never exposes a credentialed answer to another origin).
-   */
-  const COOKIE = "nx_session";
-  const setCookie = (req: FastifyRequest, reply: FastifyReply, token: string | null) =>
-    reply.header("set-cookie", `${COOKIE}=${token ?? ""}; Path=/api/auth; HttpOnly; SameSite=Strict; Max-Age=${token ? 90 * 24 * 3600 : 0}${req.protocol === "https" ? "; Secure" : ""}`);
-  const remember = (req: FastifyRequest, reply: FastifyReply, res: AuthResponse): AuthResponse => { setCookie(req, reply, res.token); return res; };
-
-  app.post("/api/auth/register", authLimit, async (req, reply) => {
+  app.post("/api/auth/register", authLimit, async (req) => {
     if (!info.allowRegistration) fail("forbidden", "Bu sunucuda kayıt kapalı.");
-    return remember(req, reply, await auth.register(req.body, req.headers["user-agent"]));
+    return auth.register(req.body, req.headers["user-agent"]);
   });
-  app.post("/api/auth/guest", authLimit, async (req, reply) => {
+  app.post("/api/auth/guest", authLimit, async (req) => {
     if (!config.allowGuests) fail("forbidden", "Bu sunucuda misafir girişi kapalı.");
-    return remember(req, reply, auth.guest(req.body, req.headers["user-agent"], config.guestPassword));
+    return auth.guest(req.body, req.headers["user-agent"], config.guestPassword);
   });
-  app.post("/api/auth/login", authLimit, async (req, reply) => remember(req, reply, await auth.login(req.body, req.headers["user-agent"])));
-  app.post("/api/auth/resume", authLimit, async (req, reply) => {
-    const token = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0-9_-]{20,200})(?:;|$)`).exec(req.headers.cookie ?? "")?.[1];
-    const uid = auth.resolve(token);
-    const row = uid ? store.userRow(uid) : undefined;
-    if (!token || !row) {
-      if (req.headers.cookie?.includes(`${COOKIE}=`)) setCookie(req, reply, null);
-      return fail("unauthorized", "Oturum geçersiz.");
-    }
-    return remember(req, reply, { token, user: store.selfUser(row) });
-  });
-  app.post("/api/auth/logout", async (req, reply) => {
+  app.post("/api/auth/login", authLimit, async (req) => auth.login(req.body, req.headers["user-agent"]));
+  app.post("/api/auth/logout", async (req) => {
     const t = bearer(req);
     if (t) auth.logout(t);
-    setCookie(req, reply, null);
     return { ok: true };
   });
   app.get("/api/me", async (req) => store.selfUser(store.userRow(requireUser(req))!));
 
   app.post("/api/uploads", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
     const uid = requireUser(req);
-    const f = await readUpload(req, LIMITS.uploadMaxBytes);
-    const sniffed = sniffImage(f.data);
+    const f = await saveUpload(req, dirs.uploads, LIMITS.uploadMaxBytes);
+    const sniffed = sniffImage(readHead(f.dest));
     // Never trust a client-declared image type; never serve active content inline.
     const mime = sniffed ?? (f.mime.startsWith("image/") ? "application/octet-stream" : f.mime.slice(0, 100));
-    const stored = blobs.put(f.data);
     const id = newId();
     db.run(
       "INSERT INTO attachments (id, owner_id, name, mime, size, stored, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      id, uid, f.name.slice(0, 200), mime, f.size, stored, sniffed ? f.width : null, sniffed ? f.height : null, Date.now(),
+      id, uid, f.name.slice(0, 200), mime, f.size, f.stored, sniffed ? f.width : null, sniffed ? f.height : null, Date.now(),
     );
     return mapAttachment({ id, message_id: null, name: f.name.slice(0, 200), mime, size: f.size, width: sniffed ? f.width : null, height: sniffed ? f.height : null });
   });
 
-  /** Stores an image upload; returns "<blob id>.<ext>". */
-  async function saveImage(req: FastifyRequest): Promise<string> {
-    const f = await readUpload(req, LIMITS.avatarMaxBytes);
-    const type = sniffImage(f.data);
-    if (!type) fail("bad_request", "Yalnızca PNG, JPEG, GIF veya WebP.");
-    return `${blobs.put(f.data)}.${type!.split("/")[1]}`;
+  async function saveImage(req: FastifyRequest, dir: string): Promise<string> {
+    const f = await saveUpload(req, dir, LIMITS.avatarMaxBytes);
+    const type = sniffImage(readHead(f.dest));
+    if (!type) {
+      fs.rmSync(f.dest, { force: true });
+      fail("bad_request", "Yalnızca PNG, JPEG, GIF veya WebP.");
+    }
+    const file = `${f.stored}.${type!.split("/")[1]}`;
+    fs.renameSync(f.dest, path.join(dir, file));
+    return file;
   }
-  const dropImage = (url: string | null | undefined) => { const id = blobIdOf(url); if (id) blobs.delete([id]); };
 
   app.post("/api/me/avatar", async (req) => {
     const uid = requireUser(req);
-    const file = await saveImage(req);
+    const file = await saveImage(req, dirs.avatars);
     const old = store.userRow(uid)?.avatar;
     db.run("UPDATE users SET avatar = ? WHERE id = ?", `/avatars/${file}`, uid);
-    dropImage(old);
+    if (old) fs.rm(path.join(dirs.avatars, path.basename(old)), { force: true }, () => {});
     const row = store.userRow(uid)!;
     hub.toUsers(store.relatedUserIds(uid), "user.update", store.publicUser(row));
     return store.selfUser(row);
@@ -230,7 +221,7 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
     const uid = requireUser(req);
     const old = store.userRow(uid)?.avatar;
     db.run("UPDATE users SET avatar = NULL WHERE id = ?", uid);
-    dropImage(old);
+    if (old) fs.rm(path.join(dirs.avatars, path.basename(old)), { force: true }, () => {});
     const row = store.userRow(uid)!;
     hub.toUsers(store.relatedUserIds(uid), "user.update", store.publicUser(row));
     return store.selfUser(row);
@@ -241,9 +232,9 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
     const g = store.guild(req.params.id);
     if (!g || !store.isMember(g.id, uid)) fail("not_found", "Sunucu bulunamadı.");
     if (!has(store.perms(g!.id, uid), P.MANAGE_GUILD)) fail("forbidden", "Bu işlem için yetkin yok.");
-    const file = await saveImage(req);
+    const file = await saveImage(req, dirs.icons);
     db.run("UPDATE guilds SET icon = ? WHERE id = ?", `/guild-icons/${file}`, g!.id);
-    dropImage(g!.icon);
+    if (g!.icon) fs.rm(path.join(dirs.icons, path.basename(g!.icon)), { force: true }, () => {});
     const out = store.guild(g!.id)!;
     hub.toUsers(store.memberUserIds(g!.id), "guild.update", out);
     return out;
@@ -255,27 +246,27 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
     const a = db.get<{ stored: string; mime: string; name: string; size: number }>(
       "SELECT stored, mime, name, size FROM attachments WHERE id = ? AND message_id IS NOT NULL", req.params.id,
     );
-    const body = a ? blobs.get(a.stored) : null;
-    if (!a || !body) return reply.code(404).send();
+    if (!a) return reply.code(404).send();
     const inline = SAFE_INLINE.test(a.mime);
     reply
       .header("content-type", inline ? a.mime : "application/octet-stream")
-      .header("content-length", body.byteLength)
+      .header("content-length", a.size)
       .header("content-security-policy", "default-src 'none'; sandbox")
       .header("cache-control", "private, max-age=31536000, immutable")
       .header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(a.name)}`);
-    return reply.send(body);
+    return reply.send(fs.createReadStream(path.join(dirs.uploads, a.stored)));
   });
 
-  const serveImages = (prefix: string) =>
+  const serveImageDir = (prefix: string, dir: string) =>
     app.get<{ Params: { file: string } }>(`${prefix}/:file`, async (req, reply: FastifyReply) => {
-      const m = /^([a-z0-9]+)\.(png|jpeg|gif|webp)$/.exec(req.params.file);
-      const body = m ? blobs.get(m[1]!) : null;
-      if (!m || !body) return reply.code(404).send();
-      return reply.header("content-type", `image/${m[2]}`).header("cache-control", "public, max-age=31536000, immutable").send(body);
+      const file = path.basename(req.params.file);
+      const full = path.join(dir, file);
+      if (!/^[a-z0-9]+\.(png|jpeg|gif|webp)$/.test(file) || !fs.existsSync(full)) return reply.code(404).send();
+      reply.header("content-type", `image/${file.split(".")[1]}`).header("cache-control", "public, max-age=31536000, immutable");
+      return reply.send(fs.createReadStream(full));
     });
-  serveImages("/avatars");
-  serveImages("/guild-icons");
+  serveImageDir("/avatars", dirs.avatars);
+  serveImageDir("/guild-icons", dirs.icons);
 
   // Link-preview images through the host (signed links only), so viewers never contact third parties.
   app.get<{ Params: { sig: string; enc: string } }>("/proxy/img/:sig/:enc", { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } }, async (req, reply) => {
@@ -295,10 +286,11 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
     if (!part) fail("bad_request", "Dosya yok.");
     const buf = await part!.toBuffer().catch(() => fail("bad_request", "Önizleme çok büyük."));
     if (sniffImage(buf) !== "image/jpeg") fail("bad_request", "Önizleme JPEG olmalı.");
-    return { url: media.setThumbnail(uid, buf) };
+    if (!media) fail("internal", "Ses sunucusu hazır değil.");
+    return { url: media!.setThumbnail(uid, buf) };
   });
   app.get<{ Params: { file: string } }>("/thumbs/:file", async (req, reply) => {
-    const buf = media.thumbnail(path.basename(req.params.file));
+    const buf = media?.thumbnail(path.basename(req.params.file));
     if (!buf) return reply.code(404).send();
     return reply.header("content-type", "image/jpeg").header("cache-control", "private, max-age=3600").send(buf);
   });
@@ -315,19 +307,20 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
 
   // ---------- realtime ----------
   let stopping = false;
-  const media = new Voice(store, hub, opts.iceServers ?? (() => [{ urls: "stun:stun.l.google.com:19302" }]), log);
-  store.voiceOf = (g) => media.voiceStates(g);
-  api.media = media;
+  let media: Media | null = null;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false });
+  // Tunnel-mode media (NXM-WS): binary frames, authenticated by a one-time ticket from voice.join.
+  // Up to one H.264 access unit per message: screen key frames reach a few hundred KB (MAX_VIDEO_FRAME in wsMedia.ts).
+  const mediaWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   app.server.on("upgrade", (req, socket, head) => {
     const pathname = new URL(req.url ?? "/", "http://x").pathname;
+    if (pathname === "/media") return mediaWss.handleUpgrade(req, socket, head, (ws) => media?.attachSocket(ws));
     if (pathname !== "/ws") return socket.destroy();
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
 
   wss.on("connection", (ws, req: import("node:http").IncomingMessage) => {
-    const fwd = req.headers["x-forwarded-for"];
-    const ip = clientIp(req.headers, (typeof fwd === "string" ? fwd.split(",")[0]!.trim() : "") || req.socket.remoteAddress);
+    const ip = String(req.headers["cf-connecting-ip"] ?? req.socket.remoteAddress ?? "?");
     let conn: Conn | null = null;
     let tokens = 40; // request budget, refilled 20/s
     const refill = setInterval(() => (tokens = Math.min(40, tokens + 20)), 1000);
@@ -336,11 +329,7 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
     let parts: string[] = []; // a split client frame being reassembled (PART_SIZE)
     let partChars = 0;
 
-    // Anything a socket sends is untrusted, signed in or not: a frame that makes the handler throw must
-    // cost that frame only (an unhandled rejection here would take the whole host down).
-    ws.on("message", (data) => void onFrame(data).catch((e: unknown) => console.error("[ws] frame failed:", e)));
-
-    const onFrame = async (data: unknown): Promise<void> => {
+    ws.on("message", async (data) => {
       if (stopping) return;
       lastSeen = Date.now();
       let text = String(data);
@@ -355,13 +344,11 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
       }
       let f: ClientFrame;
       try { f = JSON.parse(text); } catch { return; }
-      if (!f || typeof f !== "object") return; // "null", a number, a string
       if (f.t === "ping") return ws.send('{"t":"pong"}');
       if (f.t === "pong") return;
       if (f.t === "auth") {
         if (conn) return;
-        const token: unknown = f.d?.token;
-        const uid = typeof token === "string" ? auth.resolve(token) : null;
+        const uid = auth.resolve(f.d?.token);
         if (!uid || !store.userRow(uid)) return ws.close(CLOSE.AUTH_FAILED, "auth failed");
         clearTimeout(authTimer);
         conn = { ws, userId: uid, lastSeen, desktop: f.d?.client === "desktop" };
@@ -382,22 +369,21 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
         if (cameOnline) hub.toUsers(store.relatedUserIds(uid), "user.update", store.publicUser(store.userRow(uid)!), uid);
         return;
       }
-      if (f.t === "rc") return void (conn && media.remoteInput(conn, f));
-      if (f.t !== "req" || !conn || typeof f.m !== "string") return;
-      const c = conn;
-      if (tokens-- <= 0) return hub.send(c, { t: "res", id: f.id, ok: false, e: { code: "rate_limited", msg: "Çok hızlı." } });
+      if (f.t === "rc") return void (conn && media?.remoteInput(conn, f));
+      if (f.t !== "req" || !conn) return;
+      if (tokens-- <= 0) return hub.send(conn, { t: "res", id: f.id, ok: false, e: { code: "rate_limited", msg: "Çok hızlı." } });
       try {
-        const d = media.isMediaMethod(f.m) ? await media.call(c, f.m as MethodName, f.d) : await api.call(c.userId, f.m as MethodName, f.d);
-        hub.send(c, { t: "res", id: f.id, ok: true, d });
+        const d = media && media.isMediaMethod(f.m) ? await media.call(conn, f.m as MethodName, f.d) : await api.call(conn.userId, f.m as MethodName, f.d);
+        hub.send(conn, { t: "res", id: f.id, ok: true, d });
       } catch (e) {
-        if (e instanceof AppError) hub.send(c, { t: "res", id: f.id, ok: false, e: { code: e.code, msg: e.message } });
+        if (e instanceof AppError) hub.send(conn, { t: "res", id: f.id, ok: false, e: { code: e.code, msg: e.message } });
         else {
           app.log.error(e);
-          console.error(`[rpc] ${f.m} failed:`, e); // lands in the host log
-          hub.send(c, { t: "res", id: f.id, ok: false, e: { code: "internal", msg: "Sunucu hatası." } });
+          console.error(`[rpc] ${f.m} failed:`, e); // lands in host.log
+          hub.send(conn, { t: "res", id: f.id, ok: false, e: { code: "internal", msg: "Sunucu hatası." } });
         }
       }
-    };
+    });
 
     const ping = setInterval(() => {
       if (Date.now() - lastSeen > 15_000) {
@@ -413,7 +399,7 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
       clearTimeout(authTimer);
       if (stopping) return; // DB may already be closed
       if (conn) console.log(`[ws] ${store.userRow(conn.userId)?.nickname ?? conn.userId} disconnected (${code})`);
-      if (conn) media.connClosed(conn, code);
+      if (conn) media?.connClosed(conn);
       if (conn && hub.remove(conn)) {
         const row = store.userRow(conn.userId);
         if (row) hub.toUsers(store.relatedUserIds(conn.userId), "user.update", store.publicUser(row), conn.userId);
@@ -424,32 +410,46 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
   // ---------- housekeeping ----------
   const sweep = setInterval(() => {
     const old = db.all<{ id: string; stored: string }>("SELECT id, stored FROM attachments WHERE message_id IS NULL AND created_at < ?", Date.now() - 3600_000);
-    for (const a of old) db.run("DELETE FROM attachments WHERE id = ?", a.id);
-    blobs.delete(old.map((a) => a.stored));
+    for (const a of old) {
+      db.run("DELETE FROM attachments WHERE id = ?", a.id);
+      fs.rm(path.join(dirs.uploads, a.stored), { force: true }, () => {});
+    }
     db.run("DELETE FROM sessions WHERE expires_at < ?", Date.now());
-    auth.sweep();
-    api.sweep();
   }, 30 * 60_000);
 
   await app.listen({ port: opts.port, host: opts.bind ?? "0.0.0.0" });
   const addr = app.server.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
+  // Media (WebRTC) uses the next port, UDP + TCP. The worker starts on the first voice join.
+  media = new Media(store, hub, port + 1, opts.bind, (...a) => console.log(...a));
+  store.voiceOf = (g) => media!.voiceStates(g);
+  api.media = media;
 
   return {
     port,
     setConfig(c) {
+      const tunnelBefore = info.tunnelUrl;
       Object.assign(config, c);
       syncInfo();
-      for (const conn of hub.all()) hub.send(conn, { t: "evt", e: "host.update", d: info });
+      if (info.tunnelUrl !== tunnelBefore) {
+        console.log(`[host] tunnel ${info.tunnelUrl ? `open: ${info.tunnelUrl}` : "closed"}`);
+        for (const conn of hub.all()) hub.send(conn, { t: "evt", e: "host.update", d: info });
+      }
+    },
+    backup(tag) {
+      const b = snapshot(db.raw, backupsDir, tag);
+      prune(backupsDir);
+      return b;
     },
     async close() {
       stopping = true;
+      clearInterval(backupTimer);
       clearInterval(sweep);
-      await media.close();
-      for (const ws of wss.clients) ws.terminate();
+      await media?.close();
+      for (const ws of [...wss.clients, ...mediaWss.clients]) ws.terminate();
+      mediaWss.close();
       wss.close();
       await app.close();
-      if (!(await db.flush(10_000))) console.error(`[db] ${db.pendingMirror} writes did not reach Turso before shutdown`);
       db.close();
     },
   };
