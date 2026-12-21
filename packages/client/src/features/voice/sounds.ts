@@ -1,63 +1,39 @@
 /*
  * Voice channel cues: someone joins / leaves my voice channel, mutes / unmutes, deafens / undeafens
- * (me included). Short synthesized tones on the shared playback AudioContext — no audio files.
+ * (me included), starts a screen stream. All are bundled audio files (media/sfx.ts); deafen and
+ * undeafen share the mute and unmute sounds.
  */
-import { audioContext } from "../../media/level";
 import { useVoice } from "../../media/engine";
 import { voiceSettings } from "../../media/settings";
+import { playSfx, preloadSfx, type Sfx } from "../../media/sfx";
 import { useStore } from "../../state/store";
 
-type Cue = "join" | "leave" | "mute" | "unmute" | "deafen" | "undeafen";
+type Cue = "join" | "leave" | "mute" | "unmute" | "deafen" | "undeafen" | "stream";
 
-/** [frequency Hz, start s, length s] notes per cue. Rising = on/in, falling = off/out. */
-const NOTES: Record<Cue, [number, number, number][]> = {
-  join: [[587, 0, 0.11], [880, 0.09, 0.16]],
-  leave: [[880, 0, 0.11], [523, 0.09, 0.18]],
-  mute: [[494, 0, 0.07], [370, 0.06, 0.09]],
-  unmute: [[370, 0, 0.07], [494, 0.06, 0.09]],
-  deafen: [[392, 0, 0.08], [294, 0.07, 0.08], [220, 0.14, 0.11]],
-  undeafen: [[220, 0, 0.08], [294, 0.07, 0.08], [392, 0.14, 0.11]],
-};
+const FILES: Record<Cue, Sfx> = { join: "join", leave: "leave", mute: "mute", unmute: "unmute", deafen: "mute", undeafen: "unmute", stream: "stream" };
 
-const lastPlayed = new Map<Cue, number>();
+const lastPlayed = new Map<Sfx, number>();
 
 export function playCue(cue: Cue): void {
   if (!voiceSettings().voiceSounds) return;
+  const file = FILES[cue];
   const now = performance.now();
-  if (now - (lastPlayed.get(cue) ?? 0) < 150) return; // a burst of events → one cue
-  lastPlayed.set(cue, now);
-  try {
-    const c = audioContext();
-    const t0 = c.currentTime + 0.01;
-    const out = c.createGain();
-    out.gain.value = 0.09;
-    out.connect(c.destination);
-    for (const [f, at, len] of NOTES[cue]) {
-      const o = c.createOscillator();
-      const g = c.createGain();
-      o.type = "triangle";
-      o.frequency.value = f;
-      g.gain.setValueAtTime(0.0001, t0 + at);
-      g.gain.exponentialRampToValueAtTime(1, t0 + at + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + at + len);
-      o.connect(g).connect(out);
-      o.start(t0 + at);
-      o.stop(t0 + at + len + 0.02);
-    }
-    const end = Math.max(...NOTES[cue].map(([, at, len]) => at + len)) + 0.1;
-    window.setTimeout(() => out.disconnect(), end * 1000);
-  } catch { /* audio unavailable */ }
+  if (now - (lastPlayed.get(file) ?? 0) < 150) return; // a burst of events → one cue
+  lastPlayed.set(file, now);
+  playSfx(file);
 }
 
-interface Member { muted: boolean; deafened: boolean }
+interface Member { muted: boolean; deafened: boolean; streaming: boolean }
 
 let started = false;
 
 export function initVoiceSounds(): void {
   if (started) return;
   started = true;
+  let preloaded = false;
   let members: Map<string, Member> | null = null; // my channel's others; null = not in voice
   let channel: string | null = null;
+  let selfStreaming = false;
   const pendingLeave = new Map<string, number>();
 
   const snapshot = (): Map<string, Member> => {
@@ -67,20 +43,31 @@ export function initVoiceSounds(): void {
     const out = new Map<string, Member>();
     const g = v.guildId ? st.guilds[v.guildId] : undefined;
     for (const x of g?.voice ?? []) {
-      if (x.channelId === v.channelId && x.userId !== me) out.set(x.userId, { muted: x.muted || x.suppressed, deafened: x.deafened });
+      if (x.channelId === v.channelId && x.userId !== me) out.set(x.userId, { muted: x.muted || x.suppressed, deafened: x.deafened, streaming: !!x.stream });
     }
     return out;
+  };
+
+  const amStreaming = (): boolean => {
+    const st = useStore.getState();
+    const v = useVoice.getState();
+    const g = v.guildId ? st.guilds[v.guildId] : undefined;
+    return !!g?.voice.some((x) => x.userId === st.me?.id && x.channelId === v.channelId && x.stream);
   };
 
   const diff = () => {
     const v = useVoice.getState();
     if (v.status !== "connected" || !v.channelId) return;
     const now = snapshot();
+    const streamingNow = amStreaming();
     if (!members || channel !== v.channelId) {
       members = now; // fresh baseline (joined, switched or reconnected): no cues for who was already there
       channel = v.channelId;
+      selfStreaming = streamingNow;
       return;
     }
+    if (streamingNow && !selfStreaming) playCue("stream");
+    selfStreaming = streamingNow;
     for (const [id, m] of now) {
       const before = members.get(id);
       if (!before) {
@@ -91,6 +78,7 @@ export function initVoiceSounds(): void {
       }
       if (before.deafened !== m.deafened) playCue(m.deafened ? "deafen" : "undeafen");
       else if (before.muted !== m.muted) playCue(m.muted ? "mute" : "unmute");
+      if (m.streaming && !before.streaming) playCue("stream");
     }
     for (const id of members.keys()) {
       if (now.has(id) || pendingLeave.has(id)) continue;
@@ -103,6 +91,10 @@ export function initVoiceSounds(): void {
   };
 
   useVoice.subscribe((v, prev) => {
+    if (!preloaded && v.status !== "idle") {
+      preloaded = true;
+      preloadSfx(["join", "leave", "mute", "unmute", "stream"]);
+    }
     // Me: join / leave / mute / deafen.
     if (v.status === "connected" && prev.status === "connecting") playCue("join");
     if (v.status === "idle" && prev.status !== "idle" && prev.channelId) playCue("leave");

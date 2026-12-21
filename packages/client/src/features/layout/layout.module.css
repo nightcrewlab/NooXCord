@@ -98,21 +98,61 @@
 
 /* ---------- mobile ---------- */
 .mShell { height: 100%; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
-.mBody { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 6px 6px 0; }
-.mBody > * { flex: 1; min-height: 0; }
+/* Panes stacked like cards: lists at the back, the open channel over them, the member list on top.
+   --mx is how far a pane is slid away (0 in place, 1 off to the right); a swipe sets it while dragging. */
+/* clip, not hidden: a hidden box still scrolls sideways when something in a slid-away pane takes focus */
+.mBody { --mpad-b: 0px; flex: 1; min-height: 0; position: relative; overflow: hidden; overflow: clip; }
+.mLayer { position: absolute; inset: 6px 6px var(--mpad-b); display: flex; flex-direction: column; min-height: 0; }
+.mLayer > *, .mPane > * { flex: 1; min-height: 0; }
+.mPane { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* kept in the page only for its video (picture-in-picture) */
+.mPaneOff { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.mSlide { transform: translate3d(calc(var(--mx, 0) * (100% + 12px)), 0, 0); transition: transform 240ms cubic-bezier(.2, .8, .2, 1); will-change: transform; }
+/* the lists drift in from the left and brighten as the channel is pulled away */
+.mNavLayer {
+  transform: translate3d(calc((var(--mx, 1) - 1) * 22%), 0, 0); opacity: calc(.3 + var(--mx, 1) * .7);
+  transition: transform 240ms cubic-bezier(.2, .8, .2, 1), opacity 240ms cubic-bezier(.2, .8, .2, 1), visibility 0s;
+}
+.mCovered { visibility: hidden; pointer-events: none; transition-delay: 0s, 0s, 240ms; }
+.mDragging .mSlide, .mDragging .mNavLayer { transition: none; }
+.mDragging .mNavLayer { visibility: visible; }
+/* the member list covers the channel completely (its header has no card of its own) */
+.mSide { background: var(--nx-bg-0); box-shadow: 0 0 0 6px var(--nx-bg-0); }
+.mSideHead { flex: none !important; display: flex; align-items: center; gap: 6px; height: 44px; padding: 0 6px; font: 700 15px var(--nx-font-display, var(--nx-font)); color: var(--nx-text-1); }
 .mNav { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px; min-height: 0; }
 .mNav .railItem { width: 64px; }
+/* Icons only: on a phone the room belongs to the channel, and the four icons need no captions. */
 .mTabs {
-  flex: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin: 6px 8px calc(6px + env(safe-area-inset-bottom)); padding: 4px;
-  border: 1px solid var(--nx-edge); border-radius: 20px; background: rgba(17, 20, 26, .9); backdrop-filter: blur(14px);
+  flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; margin: 5px 8px calc(5px + env(safe-area-inset-bottom)); padding: 3px;
+  border: 1px solid var(--nx-edge); border-radius: 18px; background: rgba(17, 20, 26, .9); backdrop-filter: blur(14px);
 }
-.mTab { min-height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; background: none; color: var(--nx-text-3); font: 600 11px var(--nx-font); cursor: pointer; border-radius: 16px; transition: background var(--nx-fast), color var(--nx-fast); }
+.mTab { min-width: 0; min-height: 44px; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--nx-text-3); cursor: pointer; border-radius: 14px; transition: background var(--nx-fast), color var(--nx-fast); }
 .mTabOn { color: var(--nx-accent); background: var(--nx-tint); }
 .mTabIcon { position: relative; display: grid; }
 .mLive { position: absolute; right: -4px; top: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--nx-speaking); border: 2px solid var(--nx-bg-1); }
-@media (max-width: 767px) {
-  .chan { height: 44px; }
-}
 
 .dmItem { gap: 10px; padding-top: 6px; padding-bottom: 6px; }
 .dmEmpty { padding: 12px 8px; color: var(--nx-text-3); font-size: 13px; line-height: 1.5; }
+
+/* ---------- touch and phones ---------- */
+@media (max-width: 767px), (max-height: 500px) {
+  .chan { height: 44px; }
+}
+/* A phone held sideways: the tab bar becomes a rail on the left (height is what is scarce), and the
+   channel panel puts the voice bar and the user row beside the channel list instead of under it. */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+  .mShell { flex-direction: row; padding-top: 0; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+  .mTabs { order: -1; width: 54px; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(4, minmax(0, 1fr)); margin: 6px 0 calc(6px + env(safe-area-inset-bottom)) 6px; }
+  .mTab { min-height: 0; }
+  .mBody { --mpad-b: calc(6px + env(safe-area-inset-bottom)); }
+  .mNav { grid-template-columns: 60px minmax(0, 1fr); }
+  .mNav .railItem { width: 60px; }
+  .mNav .rail { gap: 8px; }
+  .navPanel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 38%); grid-template-rows: auto minmax(0, 1fr) auto; }
+  .navPanel > .guildHead { grid-column: 1 / -1; grid-row: 1; height: 44px; }
+  .navPanel > .channels { grid-column: 1; grid-row: 2 / 4; border-right: 1px solid var(--nx-edge); }
+  .navPanel > .me { grid-column: 2; grid-row: 3; }
+  /* the voice bar (the only other child) */
+  .navPanel > :not(.guildHead):not(.channels):not(.me) { grid-column: 2; grid-row: 2; align-self: end; }
+  .emptyIcon { display: none; }
+}

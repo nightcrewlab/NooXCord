@@ -31,8 +31,15 @@ body {
   color: var(--nx-text-1);
   font: 15px/1.45 var(--nx-font);
   -webkit-font-smoothing: antialiased; overflow: hidden;
+  /* Phones: no pull-to-refresh (a reload would drop the call), no grey flash or double-tap zoom on buttons. */
+  overscroll-behavior: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  /* An app, not a page: dragging the mouse over the interface selects nothing. Only message text
+     (chat.module.css) and what is typed can be selected. */
+  -webkit-user-select: none; user-select: none;
 }
 button, input, textarea, select { font: inherit; color: inherit; }
+/* Safari cannot type into a field that inherited "none". */
+input, textarea, [contenteditable] { -webkit-user-select: text; user-select: text; }
 :focus-visible { outline: 2px solid var(--nx-accent); outline-offset: 2px; }
 a { color: #6ec8ff; text-decoration: none; }
 a:hover { text-decoration: underline; }

@@ -4,7 +4,7 @@ import {
   type Channel, type DmChannel, type EventName, type Events, type GuildState, type HostInfo, type Message, type PublicUser, type SelfUser,
 } from "@nooxcord/shared";
 import { HostConnection, HostHttp, RpcError, type ConnStatus } from "../net/connection";
-import { isEphemeralHost, platform } from "../platform";
+import { guestName, isEphemeralHost, platform } from "../platform";
 import { t } from "../i18n";
 
 export interface ChannelMessages {
@@ -18,6 +18,8 @@ export interface ChannelMessages {
 export interface PendingMessage extends Message {
   pending: true;
   failed?: boolean;
+  /** What was sent, so a failed message can be sent again. */
+  send?: { replyTo?: string; attachmentIds?: string[] };
 }
 
 export type Screen = "hosts" | "auth" | "app";
@@ -34,6 +36,8 @@ interface State {
   http: HostHttp | null;
   conn: HostConnection | null;
   connStatus: ConnStatus | "idle";
+  /** Round trip to the host in ms (null while unknown). */
+  ping: number | null;
 
   me: SelfUser | null;
   users: Record<string, PublicUser>;
@@ -63,6 +67,9 @@ interface Actions {
   selectChannel(guildId: string, channelId: string): void;
   loadMessages(channelId: string, older?: boolean): Promise<void>;
   sendMessage(channelId: string, content: string, opts?: { replyTo?: string; attachmentIds?: string[]; preview?: Message["attachments"] }): Promise<void>;
+  /** A message that could not be sent: try again, or drop it from the list. */
+  retryMessage(channelId: string, nonce: string): Promise<void>;
+  discardPending(channelId: string, nonce: string): void;
   markRead(channelId: string): void;
   toggleMembers(): void;
   toast(text: string, kind?: Toast["kind"]): void;
@@ -80,6 +87,7 @@ const initial: State = {
   http: null,
   conn: null,
   connStatus: "idle",
+  ping: null,
   me: null,
   users: {},
   guilds: {},
@@ -105,6 +113,8 @@ export const useStore = create<Store>()((set, get) => {
     switch (e) {
       case "ready": {
         const d = raw as Events["ready"];
+        const host = get().hostUrl;
+        if (platform.kind === "web" && host) guestName.set(host, d.user.guest ? d.user.nickname : null);
         const guilds: Record<string, GuildState> = {};
         for (const g of d.guilds) guilds[g.guild.id] = g;
         const users: Record<string, PublicUser> = {};
@@ -290,6 +300,39 @@ export const useStore = create<Store>()((set, get) => {
     set((s) => (s.guilds[id] ? { guilds: { ...s.guilds, [id]: fn(s.guilds[id]!) } } : {}));
   }
 
+  /** Sends a pending message; the "message.create" event then replaces the optimistic entry. */
+  async function deliver(p: PendingMessage): Promise<void> {
+    const { channelId, nonce } = p;
+    const fail = (msg: string) => {
+      set((s) => ({ pending: { ...s.pending, [channelId]: (s.pending[channelId] ?? []).map((x) => (x.nonce === nonce ? { ...x, failed: true } : x)) } }));
+      get().toast(msg, "error");
+    };
+    const conn = get().conn;
+    if (!conn) return fail(t("err.sendFailed"));
+    try {
+      await conn.call("message.send", { channelId, content: p.content, replyTo: p.send?.replyTo, attachmentIds: p.send?.attachmentIds, nonce });
+    } catch (e) {
+      // The answer got lost but the message arrived (it is in the list already): nothing failed.
+      if (!get().pending[channelId]?.some((x) => x.nonce === nonce)) return;
+      fail(e instanceof RpcError ? e.message : t("err.sendFailed"));
+    }
+  }
+
+  /**
+   * Web: signs in again without asking. Browsers drop localStorage (Safari after a week without a visit),
+   * so first the session the host's cookie still holds, then the guest name this browser used last.
+   */
+  async function resume(http: HostHttp, info: HostInfo | null): Promise<string | null> {
+    if (platform.kind !== "web") return null;
+    let res = await http.resume().catch(() => null);
+    const nick = guestName.get(http.base);
+    if (!res && nick && info?.allowGuests && !info.guestPassword) res = await http.guest(nick).catch(() => null);
+    if (!res) return null;
+    await platform.hosts.setToken(http.base, res.token);
+    return res.token;
+  }
+  let resumedAt = 0;
+
   function startConnection(http: HostHttp) {
     get().conn?.close();
     const conn = new HostConnection(http);
@@ -301,11 +344,22 @@ export const useStore = create<Store>()((set, get) => {
       if (st === "auth_failed") {
         void platform.hosts.setToken(http.base, null);
         http.token = null;
-        set({ screen: "auth", conn: null, me: null });
-        get().toast(t("conn.sessionExpired"), "error");
+        // Once per minute at most: a host that refuses the fresh session too must not loop.
+        const again = Date.now() - resumedAt > 60_000 ? resume(http, get().hostInfo) : Promise.resolve(null);
+        resumedAt = Date.now();
+        void again.then((token) => {
+          if (get().http !== http || get().conn !== conn) return;
+          if (token) {
+            http.token = token;
+            return startConnection(http);
+          }
+          set({ screen: "auth", conn: null, me: null });
+          get().toast(t("conn.sessionExpired"), "error");
+        });
       }
     });
-    set({ conn, connStatus: "connecting" });
+    conn.onPing((ms) => { if (get().conn === conn) set({ ping: ms }); });
+    set({ conn, connStatus: "connecting", ping: null });
     conn.connect();
   }
 
@@ -321,7 +375,7 @@ export const useStore = create<Store>()((set, get) => {
         await platform.hosts.save({ url, name: info.name });
         await platform.hosts.setLast(url);
       }
-      const token = await platform.hosts.getToken(url);
+      const token = (await platform.hosts.getToken(url)) ?? (await resume(http, info));
       set({ ...initial, hostUrl: url, hostInfo: info, http, screen: token ? "app" : "auth", showMembers: get().showMembers });
       if (token) {
         http.token = token;
@@ -359,6 +413,7 @@ export const useStore = create<Store>()((set, get) => {
       conn?.close();
       await http?.logout().catch(() => {});
       if (hostUrl) await platform.hosts.setToken(hostUrl, null);
+      if (hostUrl) guestName.set(hostUrl, null);
       if (http) http.token = null;
       set({ ...initial, hostUrl, http, hostInfo: get().hostInfo, screen: "auth" });
     },
@@ -409,15 +464,21 @@ export const useStore = create<Store>()((set, get) => {
       const optimistic: PendingMessage = {
         id: `pending-${nonce}`, channelId, authorId: me.id, content, replyTo: opts.replyTo ?? null,
         attachments: opts.preview ?? [], embeds: [], createdAt: Date.now(), editedAt: null, nonce, pending: true,
+        send: { replyTo: opts.replyTo, attachmentIds: opts.attachmentIds },
       };
       set((s) => ({ pending: { ...s.pending, [channelId]: [...(s.pending[channelId] ?? []), optimistic] } }));
-      try {
-        await conn.call("message.send", { channelId, content, replyTo: opts.replyTo, attachmentIds: opts.attachmentIds, nonce });
-        // the message.create event replaces the optimistic entry
-      } catch (e) {
-        set((s) => ({ pending: { ...s.pending, [channelId]: (s.pending[channelId] ?? []).map((p) => (p.nonce === nonce ? { ...p, failed: true } : p)) } }));
-        get().toast(e instanceof RpcError ? e.message : t("err.sendFailed"), "error");
-      }
+      await deliver(optimistic);
+    },
+
+    async retryMessage(channelId, nonce) {
+      const p = get().pending[channelId]?.find((x) => x.nonce === nonce);
+      if (!p?.failed) return;
+      set((s) => ({ pending: { ...s.pending, [channelId]: (s.pending[channelId] ?? []).map((x) => (x.nonce === nonce ? { ...x, failed: false } : x)) } }));
+      await deliver(p);
+    },
+
+    discardPending(channelId, nonce) {
+      set((s) => ({ pending: { ...s.pending, [channelId]: (s.pending[channelId] ?? []).filter((x) => x.nonce !== nonce) } }));
     },
 
     markRead(channelId) {

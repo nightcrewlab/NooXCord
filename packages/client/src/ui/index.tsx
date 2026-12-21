@@ -8,6 +8,7 @@ import type { PublicUser } from "@nooxcord/shared";
 import { t } from "../i18n";
 import { colorFor, initials } from "../lib/format";
 import { useStore } from "../state/store";
+import { useBack } from "./back";
 import s from "./ui.module.css";
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
@@ -73,6 +74,7 @@ interface ModalProps {
 }
 export function Modal({ title, description, onClose, children, footer, wide, medium }: ModalProps) {
   const ref = useRef<HTMLDivElement>(null);
+  useBack(true, onClose); // phones: "back" closes the dialog instead of leaving the app
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -175,6 +177,7 @@ export const useMenu = () => useContext(MenuCtx);
 export function MenuProvider({ children }: { children: ReactNode }) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  useBack(!!menu, () => setMenu(null));
   const open = useCallback((e: { clientX: number; clientY: number; preventDefault?: () => void }, items: MenuItem[]) => {
     e.preventDefault?.();
     if (items.length) setMenu({ x: e.clientX, y: e.clientY, items });

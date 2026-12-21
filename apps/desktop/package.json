@@ -1,6 +1,6 @@
 {
   "name": "@nooxcord/desktop",
-  "version": "0.8.9",
+  "version": "0.8.8",
   "private": true,
   "description": "NooXCord desktop app",
   "author": "NooXRii",
@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@nooxcord/native": "workspace:^",
-    "@nooxcord/server": "workspace:^",
     "electron-updater": "^6.8.11"
   }
 }
