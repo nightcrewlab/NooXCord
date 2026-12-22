@@ -28,6 +28,8 @@ interface Session {
   buttons: Set<number>;
   rect: { x: number; y: number; width: number; height: number } | null;
   rectAt: number;
+  /** Where the controller last pointed (0–1 of the shared area); null until the first move. */
+  at: { x: number; y: number } | null;
 }
 
 let session: Session | null = null;
@@ -44,6 +46,20 @@ function targetRect(s: Session): Session["rect"] {
     s.rect = native?.windowRect?.(s.target.hwnd) ?? null;
   }
   return s.rect;
+}
+
+/**
+ * Puts the pointer where the controller last pointed, inside the shared monitor or window; false when
+ * that is not possible (nothing pointed at yet, window minimised or closed). Clicks and the wheel go
+ * through here too: they land wherever the pointer is, which may be the streamer's own place elsewhere.
+ */
+function point(s: Session): boolean {
+  const r = targetRect(s);
+  if (!s.at || !r || r.width <= 0 || r.height <= 0) return false;
+  const x = r.x + Math.min(r.width - 1, Math.max(0, Math.round(s.at.x * r.width)));
+  const y = r.y + Math.min(r.height - 1, Math.max(0, Math.round(s.at.y * r.height)));
+  native?.inputMove?.(x, y);
+  return true;
 }
 
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -112,7 +128,7 @@ function begin(owner: WebContents, label: string): { ok: boolean; error?: string
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
-  session = { owner, target, frame: null, keys: new Set(), buttons: new Set(), rect: null, rectAt: 0 };
+  session = { owner, target, frame: null, keys: new Set(), buttons: new Set(), rect: null, rectAt: 0, at: null };
   session.frame = showFrame(target, label);
   // Panic: ends control at once, whatever has focus.
   globalShortcut.register(PANIC, () => endRemote(true));
@@ -143,18 +159,17 @@ function apply(ev: RemoteEvent[]): void {
       } else if (e.k === "b") {
         if (e.d) {
           if (localActive) continue;
+          s.rectAt = 0; // the window may have been minimised or moved a moment ago
+          if (!point(s)) continue;
           s.buttons.add(e.b);
         } else if (!s.buttons.delete(e.b)) continue;
         native.inputButton?.(e.b, e.d);
       } else if (e.k === "m") {
+        s.at = { x: e.x, y: e.y };
         if (localActive) continue;
-        const r = targetRect(s);
-        if (!r || r.width <= 0 || r.height <= 0) continue;
-        const x = r.x + Math.min(r.width - 1, Math.max(0, Math.round(e.x * r.width)));
-        const y = r.y + Math.min(r.height - 1, Math.max(0, Math.round(e.y * r.height)));
-        native.inputMove?.(x, y);
+        point(s);
       } else if (e.k === "w") {
-        if (localActive || !focused) continue;
+        if (localActive || !focused || !point(s)) continue;
         native.inputWheel?.(e.dx, e.dy);
       }
     } catch {

@@ -82,7 +82,7 @@ export function ChatView({ guildId, channelId }: { guildId: string; channelId: s
         {!isDm && <IconButton icon="users" label={t("members.toggle")} aria-pressed={showMembers} onClick={toggleMembers} />}
       </header>
       <MessageList channel={channel} gs={gs} onReply={setReplyTo} editing={editing} setEditing={setEditing} />
-      <Composer channel={channel} gs={gs} replyTo={replyTo} clearReply={() => setReplyTo(null)} onEditLast={onEditLast} dropRef={dropRef} />
+      <Composer channel={channel} gs={gs} replyTo={replyTo?.channelId === channel.id ? replyTo : null} clearReply={() => setReplyTo(null)} onEditLast={onEditLast} dropRef={dropRef} />
     </main>
   );
 }

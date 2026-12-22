@@ -68,7 +68,7 @@ async function startServer(port: number): Promise<{ url: string; proc: ChildProc
   if (!fs.existsSync(bundle)) throw new Error("server bundle missing: run pnpm --filter @nooxcord/server build");
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "nx-voicetest-"));
   const proc = spawn(process.execPath, [bundle], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", PORT: String(port), NX_DATA: data, NX_WEB: path.join(root, "packages/client/dist"), TURSO_DATABASE_URL: "" },
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", PORT: String(port), NX_DATA: data, NX_WEB: path.join(root, "packages/client/dist"), TURSO_DATABASE_URL: "", TURN_URLS: "turn:127.0.0.1:9?transport=udp", TURN_USERNAME: "test", TURN_CREDENTIAL: "test" },
     stdio: ["ignore", "inherit", "inherit"],
   });
   const url = `http://127.0.0.1:${port}`;
@@ -141,6 +141,26 @@ export async function voiceSelfTest(): Promise<void> {
     const statuses = await Promise.all([a, b, c].map((w) => js<string>(w, `window.__nx.useVoice.getState().status`)));
     check("3 users in voice", statuses.every((s) => s === "connected"), statuses.join(","));
     check("P2P mesh: everyone connected to everyone", mesh.every((m) => allUp(m, 2)), JSON.stringify(mesh.map((m) => Object.values(m).map((l) => l.state))));
+    // The host offers a TURN relay (an unreachable one here): nobody may use it while direct connections work.
+    const turnOf = (w: BrowserWindow, id: string) => js<string>(w, `(() => { const l = window.__nx.voice.links.get(${JSON.stringify(id)});
+      return l ? l.pc.connectionState + (JSON.stringify(l.pc.getConfiguration().iceServers).includes("turn:") ? " turn" : " direct") : "none"; })()`);
+    const hasTurn = await js<boolean>(a, `window.__nx.voice.hasRelay()`);
+    const first = await Promise.all([turnOf(a, idb), turnOf(b, ida), turnOf(a, idc), turnOf(c, ida)]);
+    if (server) check("TURN: direct first, the relay is not used while that works", hasTurn && first.every((x) => x === "connected direct"), first.join(", "));
+    // Pretend the direct attempt between A and B never got through: the offerer tries again, now both with the relay.
+    const [off, ans, offId, ansId] = ida < idb ? [a, b, ida, idb] : [b, a, idb, ida];
+    await js(ans, `(() => { const v = window.__nx.voice; v.links.get(${JSON.stringify(offId)}).wasUp = false;
+      window.__ahead = 0; const set = v.ahead.set.bind(v.ahead); v.ahead.set = (k, x) => { window.__ahead++; return set(k, x); }; })()`);
+    await js(off, `(() => { const v = window.__nx.voice, l = v.links.get(${JSON.stringify(ansId)}); l.wasUp = false; v.directTimeout(l); })()`);
+    let second: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      second = await Promise.all([turnOf(off, ansId), turnOf(ans, offId)]);
+      if (second.every((x) => x.startsWith("connected"))) break;
+    }
+    if (server) check("TURN: allowed on both sides once the direct attempt failed", second.every((x) => x === "connected turn"), second.join(", "));
+    const overtook = await js<{ came: number; left: number }>(ans, `({ came: window.__ahead, left: window.__nx.voice.ahead.size })`);
+    check("candidates that overtake their offer are kept for it", overtook.left === 0, JSON.stringify(overtook));
     const seen = await js<number>(c, `window.__nx.useStore.getState().guilds[${G}].voice.length`);
     check("voice states broadcast to members", seen === 3, `C sees ${seen}`);
 
@@ -275,11 +295,25 @@ export async function voiceSelfTest(): Promise<void> {
       aStream === 2 && aSends[idb]?.screen === true && aSends[idc]?.screen === true && cTiles === 2,
       `A ${JSON.stringify(aKept)} C ${JSON.stringify(cKept)} viewers ${aStream} tiles ${cTiles} ${JSON.stringify(aSends)}`);
 
+    // The socket comes back and drops again before the host answers the rejoin: still the same call.
+    await js(a, `(() => { const c = window.__nx.useStore.getState().conn, call = c.call.bind(c); window.__rejoins = 0;
+      c.call = (m, d, ms) => { const p = call(m, d, ms); if (m === "voice.join" && ++window.__rejoins === 1) c.ws.close(4000, "stale"); return p; };
+      c.ws.close(4000, "stale"); })()`);
+    await sleep(5000);
+    const aTwice = JSON.parse(await js<string>(a, kept)) as { st: string; pcs: boolean[] };
+    const rejoins = await js<number>(a, `window.__rejoins`);
+    const twiceSends = await linksOf(a);
+    check("two drops in a row do not end the call either", rejoins === 2 && aTwice.st === "connected" && aTwice.pcs.length === 2 && aTwice.pcs.every(Boolean) && twiceSends[idb]?.screen === true && twiceSends[idc]?.screen === true,
+      `${rejoins} rejoins ${JSON.stringify(aTwice)}`);
+
     // Ping and connection statistics (CLAUDE.md §12.3): C is connected to A and B and watches both streams.
     type Peer = { userId: string; state: string; path: string | null; rttMs: number | null; downKbps: number | null; lossPct: number | null; videoIn: string | null };
+    await js(c, `window.__nx.voice.stopStats()`); // the app's own sampler, landing just before ours, would leave no interval to measure
     await js(c, `window.__nx.voice.peerStats()`);
     await sleep(1300); // rates are differences between two samples
     const peerStats = await js<Peer[]>(c, `window.__nx.voice.peerStats()`);
+    await js(c, `window.__nx.voice.startStats()`);
+    await sleep(2300); // the panel below shows the sampler's rows
     const hostPing = await js<number | null>(c, `window.__nx.useStore.getState().ping`);
     const statsOk = peerStats.length === 2 && peerStats.every((p) => p.state === "connected" && !!p.path && (p.rttMs ?? 0) >= 1 && (p.downKbps ?? 0) > 0 && /\d+p\d+/.test(p.videoIn ?? ""));
     check("statistics: path, ping, bitrate and video per person; ping to the host", statsOk && typeof hostPing === "number" && hostPing >= 1 && hostPing < 5000, `host ${hostPing} ms ${JSON.stringify(peerStats)}`);
@@ -308,6 +342,10 @@ export async function voiceSelfTest(): Promise<void> {
     check("speaking detection fires", spoke);
 
     // Per-person volume above 100 %: C turns A up to 300 %; what it plays for A is the received voice, louder.
+    // A sends C a steady tone meanwhile: the fake microphone's beeps are nearly silent after noise suppression.
+    const toneLink = `window.__nx.voice.links.get(${JSON.stringify(idc)}).tx[0].sender`;
+    await js(a, `(async () => { const ctx = window.__tone = new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain(), d = ctx.createMediaStreamDestination();
+      g.gain.value = 0.05; o.connect(g).connect(d); o.start(); await ctx.resume(); await ${toneLink}.replaceTrack(d.stream.getAudioTracks()[0]); })()`);
     const boost = await js<{ raw: number; out: number; same: boolean; saved: number }>(c, `(async () => {
       const id = ${JSON.stringify(ida)};
       window.__nx.voice.setUserVolume(id, 3);
@@ -323,7 +361,8 @@ export async function voiceSelfTest(): Promise<void> {
       return { raw: Math.round(raw * 10) / 10, out: Math.round(out * 10) / 10, same: back.raw === back.out && v.raw !== v.out, saved };
     })()`);
     // +9.5 dB for 3x while below the soft clip; a loud voice ends just under full scale instead.
-    check("volume boost: 300 % plays louder, 100 % is the stream itself again", boost.saved === 3 && boost.same && boost.raw > -90 && (boost.out - boost.raw > 6 || boost.out > -4), JSON.stringify(boost));
+    check("volume boost: 300 % plays louder, 100 % is the stream itself again", boost.saved === 3 && boost.same && boost.raw > -50 && (boost.out - boost.raw > 6 || boost.out > -4), JSON.stringify(boost));
+    await js(a, `(async () => { await ${toneLink}.replaceTrack(window.__nx.voice.micSendTrack); await window.__tone.close(); })()`);
 
     // Muted / deafened are remembered for the next start.
     const mute = await js<string[]>(c, `(async () => {
@@ -395,6 +434,29 @@ export async function voiceSelfTest(): Promise<void> {
       await sleep(250);
     }
     check("rejoin connects again", allUp(back, 2), JSON.stringify(back));
+
+    // Straight into another voice channel (the "switch" button): the microphone must come along.
+    const v2 = JSON.stringify((await call(a, "channel.create", { guildId, name: "ikinci", kind: "voice" })).id);
+    await js(c, `window.__nx.voice.join(${G}, ${v2})`);
+    await js(b, `window.__nx.voice.join(${G}, ${v2})`);
+    let moved: Record<string, { state: string }> = {};
+    for (let i = 0; i < 40; i++) {
+      moved = await linksOf(b);
+      if (allUp(moved, 1)) break;
+      await sleep(250);
+    }
+    await sleep(1500);
+    const micOf = (w: BrowserWindow) => js<string>(w, `[...window.__nx.voice.links.values()].map((l) => l.tx[0].sender.track?.readyState ?? "none").join()`);
+    const mics = await Promise.all([micOf(b), micOf(c)]);
+    const heard = await js<number>(c, `(async () => { const v = window.__nx.voice, x = (await v.stats()).audioRecvBytes; await new Promise((r) => setTimeout(r, 4000)); return (await v.stats()).audioRecvBytes - x; })()`);
+    check("switching channels keeps the microphone", allUp(moved, 1) && mics.every((m) => m === "live") && heard > 0, `${JSON.stringify(moved)} ${mics.join(" / ")} ${heard} B / 4 s`);
+    // Joined and left before the microphone was there: it must not stay open.
+    await js(b, `window.__nx.voice.leave()`);
+    await sleep(500);
+    await js(b, `(() => { void window.__nx.voice.join(${G}, ${v2}); void window.__nx.voice.leave(); })()`);
+    await sleep(2500);
+    const open = await js<boolean>(b, `!!window.__nx.voice.micStream || !!window.__nx.voice.micMeter`);
+    check("leaving while the microphone opens closes it", !open, `open ${open}`);
   } catch (e) {
     check("test run", false, String((e as Error).stack ?? e));
   }

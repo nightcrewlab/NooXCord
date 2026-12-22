@@ -9,7 +9,7 @@
     "dev:host": "pnpm --filter @nooxcord/server dev",
     "build": "pnpm --filter @nooxcord/client build && pnpm --filter @nooxcord/server build && pnpm --filter @nooxcord/desktop build:main",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @nooxcord/server test",
+    "test": "pnpm --filter @nooxcord/server test && pnpm --filter @nooxcord/desktop test",
     "brand": "node scripts/build-brand.mjs",
     "icons": "node scripts/export-icons.mjs",
     "build:native": "pnpm --filter @nooxcord/native build",

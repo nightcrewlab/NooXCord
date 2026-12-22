@@ -3,7 +3,7 @@ import { t } from "../../i18n";
 import { NOISE_MODES, denoise, type Denoised } from "../../media/denoise";
 import { VadGate, audioContext, idleMicContext, meter, type LevelMeter } from "../../media/level";
 import { useVoice, voice, comboOf } from "../../media/engine";
-import { useVoiceSettings, type VoiceSettings } from "../../media/settings";
+import { TURN_MODES, useVoiceSettings, type VoiceSettings } from "../../media/settings";
 import { platform } from "../../platform";
 import { Button, cx } from "../../ui";
 import vs from "../voice/voice.module.css";
@@ -225,6 +225,16 @@ export function VoiceTab() {
       </div>
 
       <div>
+        <div className={s.label} style={{ marginBottom: 8 }}>{t("settings.turn")}</div>
+        <div className={vs.presets}>
+          {TURN_MODES.map((m) => (
+            <button key={m} aria-pressed={st.turnMode === m} className={cx(vs.preset, st.turnMode === m && vs.on)} onClick={() => st.set({ turnMode: m })}>{t(`settings.turn.${m}`)}</button>
+          ))}
+        </div>
+        <div className={s.hintText} style={{ marginTop: 6 }}>{t(`settings.turnDesc.${st.turnMode}`)} {t("settings.turnNext")}</div>
+      </div>
+
+      <div>
         <div className={s.label} style={{ marginBottom: 8 }}>{t("settings.processing")}</div>
         <div className={s.perms}>
           {([["echoCancellation", "settings.echo"], ["autoGainControl", "settings.agc"]] as const).map(([k, label]) => (
@@ -239,13 +249,6 @@ export function VoiceTab() {
               <div className={s.hintText}>{t("settings.voiceSoundsDesc")}</div>
             </span>
             <button role="switch" aria-checked={st.voiceSounds} aria-label={t("settings.voiceSounds")} className={s.toggle} onClick={() => st.set({ voiceSounds: !st.voiceSounds })} />
-          </div>
-          <div className={s.perm}>
-            <span>
-              <div>{t("settings.relayOnly")}</div>
-              <div className={s.hintText}>{t("settings.relayOnlyDesc")}</div>
-            </span>
-            <button role="switch" aria-checked={st.relayOnly} aria-label={t("settings.relayOnly")} className={s.toggle} onClick={() => st.set({ relayOnly: !st.relayOnly })} />
           </div>
           {platform.overlay && (
             <div className={s.perm}>

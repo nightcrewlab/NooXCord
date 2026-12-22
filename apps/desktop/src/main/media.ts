@@ -247,8 +247,10 @@ export function registerMediaIpc(getMain: () => BrowserWindow | null): void {
  * service), the encoder (GPU process) and the renderer got starved and the stream froze until
  * NooXCord was focused again. Re-applied periodically: the capture service starts with the share
  * and Chromium may restart the GPU process.
+ * The network service carries every WebRTC packet and the signalling socket: at normal priority a
+ * fully loaded CPU (builds, test runs) delayed it for seconds, so the ping spiked and calls dropped.
  */
-const BOOST_SERVICES = /video_capture|audio\.mojom/i;
+const BOOST_SERVICES = /video_capture|audio\.mojom|network\.mojom/i;
 const boosted = new Set<number>();
 let boostTimer: ReturnType<typeof setInterval> | null = null;
 

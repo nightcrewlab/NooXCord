@@ -2,6 +2,13 @@ import { create } from "zustand";
 import type { StreamPreset } from "@nooxcord/shared";
 import type { NoiseMode } from "./denoise";
 
+/**
+ * When the host's TURN relay is used. auto: a direct connection is tried first, the relay only for a
+ * person it does not reach · always: only the relay (hides my IP address) · off: I never use it.
+ */
+export const TURN_MODES = ["auto", "always", "off"] as const;
+export type TurnMode = (typeof TURN_MODES)[number];
+
 export type StreamCodec = "auto" | "h265" | "av1" | "vp9" | "h264";
 
 /** Per-device voice preferences, kept in localStorage. */
@@ -31,11 +38,8 @@ export interface VoiceSettings {
   streamCodec: StreamCodec;
   /** Stream video bitrate limit per viewer in bit/s; null = the quality preset's own. */
   streamBitrate: number | null;
-  /**
-   * Hide my IP address from the people I talk to: connect only through the host's TURN relay
-   * (ignored while the host has none). Costs some latency.
-   */
-  relayOnly: boolean;
+  /** Use of the host's TURN relay (no effect while the host has none). */
+  turnMode: TurnMode;
   /** Theater view (watching a stream): the participant strip under it is collapsed. */
   stripHidden: boolean;
   overlay: boolean;
@@ -65,7 +69,7 @@ const defaults: VoiceSettings = {
   streamAudio: true,
   streamCodec: "auto",
   streamBitrate: null,
-  relayOnly: false,
+  turnMode: "auto",
   stripHidden: false,
   overlay: true,
   voiceSounds: true,
@@ -75,7 +79,9 @@ function load(): VoiceSettings {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return defaults;
-    const saved = JSON.parse(raw) as Partial<VoiceSettings>;
+    const { relayOnly, ...saved } = JSON.parse(raw) as Partial<VoiceSettings> & { relayOnly?: boolean };
+    // Saves from before turnMode: "hide my IP address" was its own switch.
+    if (!saved.turnMode && relayOnly) saved.turnMode = "always";
     // Saves from before noiseMode: a switched-off suppressor stays off.
     if (!saved.noiseMode && saved.noiseSuppression === false) saved.noiseMode = "off";
     return { ...defaults, ...saved };

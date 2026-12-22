@@ -170,12 +170,13 @@ export async function proxyImage(sig: string, enc: string, sniff: (b: Buffer) =>
 const decode = (s: string) =>
   s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&#x27;/g, "'").trim();
 
-function meta(html: string, keys: string[]): string | null {
+export function meta(html: string, keys: string[], max = 400): string | null {
   for (const k of keys) {
     const re = new RegExp(`<meta[^>]+(?:property|name)=["']${k}["'][^>]*>`, "i");
     const tag = html.match(re)?.[0];
-    const content = tag?.match(/content=["']([^"']*)["']/i)?.[1];
-    if (content) return decode(content).slice(0, 400);
+    const m = tag?.match(/content=(?:"([^"]*)"|'([^']*)')/i); // the other kind of quote may stand inside
+    const content = m?.[1] ?? m?.[2];
+    if (content) return decode(content).slice(0, max);
   }
   return null;
 }
@@ -192,7 +193,7 @@ export async function unfurl(url: string): Promise<Embed | null> {
         const t = r.html.match(/<title[^>]*>([^<]{1,300})<\/title>/i)?.[1];
         const title = meta(r.html, ["og:title", "twitter:title"]) ?? (t ? decode(t) : null);
         const description = meta(r.html, ["og:description", "twitter:description", "description"]);
-        let image = meta(r.html, ["og:image", "twitter:image"]);
+        let image = meta(r.html, ["og:image", "twitter:image"], 2000);
         if (image) {
           try {
             const iu = new URL(image, r.url);

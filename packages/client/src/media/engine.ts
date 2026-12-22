@@ -175,7 +175,19 @@ interface Link {
   boost: Boost | null;
   sendsScreen: boolean;
   lostTimer: ReturnType<typeof setTimeout> | null;
+  /** Was connected at least once. */
+  wasUp: boolean;
+  /** Offerer, first attempt without the TURN relay: when to stop waiting for a direct path. */
+  directTimer: ReturnType<typeof setTimeout> | null;
 }
+
+/** How long a direct connection may take before the TURN relay is allowed (it normally takes well under a second). */
+const DIRECT_MS = 6000;
+/** How long a person that needed the relay gets it from the first attempt on (they may rejoin often). */
+const RELAY_MEMORY_MS = 30 * 60_000;
+
+const isTurn = (url: string): boolean => /^turns?:/i.test(url);
+const urlsOf = (s: IceServer): string[] => (Array.isArray(s.urls) ? s.urls : [s.urls]);
 
 type Signal = Events["rtc.signal"];
 
@@ -188,6 +200,8 @@ class VoiceEngine {
   /** voice.join answered: links can be made. Signals that arrive earlier wait in `early`. */
   private joined = false;
   private early: Signal[] = [];
+  /** Candidates that overtook their offer (a long offer travels in pieces, short frames pass it). */
+  private ahead = new Map<string, { gen: number; list: RTCIceCandidateInit[] }>();
   private iceServers: IceServer[] = [];
   private myState: VoiceState | null = null;
   /** Everyone else in my channel. */
@@ -196,6 +210,8 @@ class VoiceEngine {
   /** Counters of the previous statistics sample per person (rates are differences). */
   private statPrev = new Map<string, { gen: number; at: number; sent: number; recv: number; lost: number; got: number }>();
   private retries = new Map<string, number>();
+  /** People no direct connection was possible with (and when): the TURN relay is allowed for them. */
+  private needsRelay = new Map<string, number>();
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private micStream: MediaStream | null = null;
@@ -235,7 +251,7 @@ class VoiceEngine {
       refreshVideo: () => void this.rewatchAll(),
     });
     const seq = ++this.seq;
-    if (useVoice.getState().channelId) await this.teardown(true);
+    if (useVoice.getState().channelId) await this.teardown(true, true); // another channel: the microphone stays open
     setV({ status: "connecting", guildId, channelId, watching: {}, focus: null, sharing: null, links: {} });
     this.bindConn(conn);
     try {
@@ -330,15 +346,15 @@ class VoiceEngine {
     if (useVoice.getState().selfSpeaking) this.conn?.call("voice.speaking", { speaking: true }).catch(() => {});
   }
 
-  /** Close everything local; tell the server unless the session is already gone. */
-  private async teardown(notifyServer: boolean): Promise<void> {
+  /** Close everything local (`keepMic`: except the microphone); tell the server unless the session is already gone. */
+  private async teardown(notifyServer: boolean, keepMic = false): Promise<void> {
     const wasIn = !!useVoice.getState().channelId;
     if (notifyServer && wasIn) await this.conn?.call("voice.leave", {}).catch(() => {});
     this.closeLinks();
     this.stopStats();
     this.stopScreenLocal();
     this.stopCameraLocal();
-    this.closeMic();
+    if (!keepMic) this.closeMic();
     this.myState = null;
     // Out of voice for good (not a channel switch): the mic context's audio thread can sleep.
     setTimeout(() => {
@@ -358,6 +374,7 @@ class VoiceEngine {
     this.states.clear();
     this.joined = false;
     this.early = [];
+    this.ahead.clear();
   }
 
   // ---------- server events ----------
@@ -443,18 +460,26 @@ class VoiceEngine {
       if (seq !== this.seq) return;
       this.applyMic();
       // A resumed session still has my stream, my camera and what I watch; only fill in what is missing.
-      if (share && !(resumed && this.myState?.stream)) await this.announceStream(share.preset).catch(() => this.stopScreenLocal());
-      if (cam && !(resumed && this.myState?.camera)) await conn.call("voice.update", { camera: true }).catch(() => this.stopCameraLocal());
+      if (share && !(resumed && this.myState?.stream)) await this.announceStream(share.preset).catch((e) => { if (!this.dropped(e)) this.stopScreenLocal(); });
+      if (cam && !(resumed && this.myState?.camera)) await conn.call("voice.update", { camera: true }).catch((e) => { if (!this.dropped(e)) this.stopCameraLocal(); });
       for (const uid of watching) {
         if (resumed && this.states.get(uid)?.stream?.viewers.includes(me)) continue;
         if (uid in useVoice.getState().watching) await this.watch(uid).catch(() => this.forgetWatch(uid));
       }
-    } catch {
+    } catch (e) {
+      // The socket went again before the answer: media does not need it, the next "ready" rejoins.
+      if (this.dropped(e)) return;
       if (seq === this.seq) {
         await this.teardown(false);
         useStore.getState().toast(t("err.voiceRejoin"), "error");
       }
     }
+  }
+
+  /** Did this call fail because the socket is gone (it reconnects by itself), and not by the host's decision? */
+  private dropped(e: unknown): boolean {
+    const code = (e as { code?: unknown } | null)?.code;
+    return (code === "network" || code === "timeout") && this.conn?.status !== "ready";
   }
 
   // ---------- peer connections ----------
@@ -472,11 +497,13 @@ class VoiceEngine {
 
   private makeLink(userId: string, offerer: boolean, gen: number): Link {
     this.closeLink(userId);
-    // "Hide my IP": only relayed candidates, so the other side sees the TURN server's address, never mine.
-    // Without a TURN server on the host nothing could connect that way, so the setting waits for one.
-    const relay = voiceSettings().relayOnly && this.hasRelay();
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers as RTCIceServer[], bundlePolicy: "max-bundle", iceTransportPolicy: relay ? "relay" : "all" });
-    const link: Link = { userId, offerer, gen, pc, tx: [], ready: false, pending: [], outbox: offerer ? [] : null, audioEl: null, voiceIn: null, boost: null, sendsScreen: false, lostTimer: null };
+    // "always" (hide my IP): only relayed candidates, so the other side sees the TURN server's address, never
+    // mine. Without a TURN server on the host nothing could connect that way, so the setting waits for one.
+    const mode = voiceSettings().turnMode;
+    const relay = mode === "always" && this.hasRelay();
+    const iceServers = relay || (mode === "auto" && this.relayAllowed(userId)) ? this.iceServers : this.directServers();
+    const pc = new RTCPeerConnection({ iceServers: iceServers as RTCIceServer[], bundlePolicy: "max-bundle", iceTransportPolicy: relay ? "relay" : "all" });
+    const link: Link = { userId, offerer, gen, pc, tx: [], ready: false, pending: [], outbox: offerer ? [] : null, audioEl: null, voiceIn: null, boost: null, sendsScreen: false, lostTimer: null, wasUp: false, directTimer: null };
     pc.onicecandidate = (e) => {
       if (this.links.get(userId) !== link || !e.candidate) return;
       const c: RTCIceCandidateInit = { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex };
@@ -495,7 +522,38 @@ class VoiceEngine {
 
   /** Did the host hand out a TURN relay for this call? */
   hasRelay(): boolean {
-    return this.iceServers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/i.test(u)));
+    return this.iceServers.some((s) => urlsOf(s).some(isTurn));
+  }
+
+  /** The host's servers without the TURN relay. */
+  private directServers(): IceServer[] {
+    return this.iceServers.map((s) => ({ ...s, urls: urlsOf(s).filter((u) => !isTurn(u)) })).filter((s) => s.urls.length > 0);
+  }
+
+  private relayAllowed(userId: string): boolean {
+    const at = this.needsRelay.get(userId);
+    return at !== undefined && Date.now() - at < RELAY_MEMORY_MS;
+  }
+
+  /**
+   * No direct path to this person in time: a new connection that may use the relay. Also when my own
+   * setting is "off", because the new offer is what lets the other side bring in its relay.
+   */
+  private directTimeout(link: Link) {
+    link.directTimer = null;
+    if (this.links.get(link.userId) !== link || link.wasUp) return;
+    this.needsRelay.set(link.userId, Date.now());
+    platform.media?.log?.(`[voice] no direct path to ${nameOf(link.userId)}, trying the relay`);
+    void this.offer(link.userId);
+  }
+
+  /** Which way the connection took, for main.log; a direct one needs no relay next time either. */
+  private async logPath(link: Link) {
+    const report = await link.pc.getStats().catch(() => null);
+    if (!report || this.links.get(link.userId) !== link) return;
+    const { path, protocol, rttMs } = usedPath(report);
+    if (path === "direct" || path === "local") this.needsRelay.delete(link.userId);
+    platform.media?.log?.(`[voice] connected to ${nameOf(link.userId)}: ${path ?? "?"} ${protocol ?? "?"} rtt ${rttMs ?? "-"}ms`);
   }
 
   private closeLink(userId: string) {
@@ -504,6 +562,7 @@ class VoiceEngine {
     this.links.delete(userId);
     this.statPrev.delete(userId);
     if (link.lostTimer) clearTimeout(link.lostTimer);
+    if (link.directTimer) clearTimeout(link.directTimer);
     this.dropBoost(link);
     if (link.audioEl) {
       link.audioEl.pause();
@@ -517,6 +576,7 @@ class VoiceEngine {
   /** Someone left the channel. */
   private dropPeer(userId: string) {
     this.states.delete(userId);
+    this.ahead.delete(userId);
     this.closeLink(userId);
     const timer = this.retryTimers.get(userId);
     if (timer) clearTimeout(timer);
@@ -568,7 +628,12 @@ class VoiceEngine {
     try {
       if (d.description?.type === "offer") {
         if (link && link.gen === d.gen) return; // already handled
+        // They try again because the last attempt never connected: this one may use the relay.
+        if (link && !link.wasUp) this.needsRelay.set(d.from, Date.now());
         link = this.makeLink(d.from, false, d.gen);
+        const ahead = this.ahead.get(d.from);
+        this.ahead.delete(d.from);
+        if (ahead?.gen === d.gen) link.pending.push(...ahead.list);
         await link.pc.setRemoteDescription(d.description);
         if (this.links.get(d.from) !== link) return;
         link.tx = link.pc.getTransceivers();
@@ -582,9 +647,18 @@ class VoiceEngine {
         this.tune(link);
         return;
       }
-      if (!link || link.gen !== d.gen) return; // an older connection's leftovers
+      if (!link || link.gen !== d.gen) {
+        // Ahead of its offer, or an older connection's leftovers (never claimed, replaced by the next).
+        if (!d.candidate) return;
+        let ahead = this.ahead.get(d.from);
+        if (ahead?.gen !== d.gen) this.ahead.set(d.from, (ahead = { gen: d.gen, list: [] }));
+        if (ahead.list.length < 64) ahead.list.push(d.candidate);
+        return;
+      }
       if (d.description?.type === "answer") {
         if (!link.offerer || link.ready) return;
+        const cur = link;
+        if (this.hasRelay() && !this.relayAllowed(d.from)) cur.directTimer = setTimeout(() => this.directTimeout(cur), DIRECT_MS);
         await link.pc.setRemoteDescription(d.description);
         await this.flushCandidates(link);
         this.tune(link);
@@ -674,7 +748,10 @@ class VoiceEngine {
     link.lostTimer = null;
     if (st === "connected") {
       this.retries.delete(link.userId);
-      console.info(`[voice] connected to ${nameOf(link.userId)}`);
+      link.wasUp = true;
+      if (link.directTimer) clearTimeout(link.directTimer);
+      link.directTimer = null;
+      setTimeout(() => void this.logPath(link), 3000); // ICE may still move to a better path at first
     } else if (st === "disconnected") {
       // Often comes back by itself (a Wi-Fi hiccup); if not, rebuild.
       link.lostTimer = setTimeout(() => { if (link.pc.connectionState !== "connected") this.linkFailed(link); }, 8000);
@@ -684,6 +761,9 @@ class VoiceEngine {
   /** The connection is dead. The offerer builds a new one (backing off); the other side waits for it. */
   private linkFailed(link: Link) {
     if (this.links.get(link.userId) !== link) return;
+    if (link.directTimer) clearTimeout(link.directTimer);
+    link.directTimer = null;
+    if (!link.wasUp) this.needsRelay.set(link.userId, Date.now());
     setV((s) => ({ links: { ...s.links, [link.userId]: "failed" } }));
     if (!link.offerer) return;
     const n = this.retries.get(link.userId) ?? 0;
@@ -698,11 +778,22 @@ class VoiceEngine {
 
   // ---------- microphone ----------
 
-  private async openMic(): Promise<void> {
-    if (this.micStream) return;
+  /** The microphone being opened right now; whoever asks meanwhile waits for the same one. */
+  private micOpening: Promise<void> | null = null;
+  /** Raised by closeMic: a microphone that was still opening then is dropped as soon as it arrives. */
+  private micEpoch = 0;
+
+  private openMic(): Promise<void> {
+    if (this.micOpening) return this.micOpening;
+    if (this.micStream) return Promise.resolve();
+    const opening: Promise<void> = this.captureMic(this.micEpoch).finally(() => { if (this.micOpening === opening) this.micOpening = null; });
+    return (this.micOpening = opening);
+  }
+
+  private async captureMic(epoch: number): Promise<void> {
     const s = voiceSettings();
     try {
-      this.micStream = await navigator.mediaDevices.getUserMedia({
+      const got = await navigator.mediaDevices.getUserMedia({
         audio: {
           deviceId: s.inputDeviceId ? { exact: s.inputDeviceId } : undefined,
           echoCancellation: s.echoCancellation,
@@ -712,8 +803,12 @@ class VoiceEngine {
           channelCount: 1,
         },
       });
+      // Left (or changed the settings) while the browser was still asking: do not keep recording.
+      if (epoch !== this.micEpoch) return got.getTracks().forEach((x) => x.stop());
+      this.micStream = got;
       setV({ micError: null });
     } catch (e) {
+      if (epoch !== this.micEpoch) return;
       const name = (e as DOMException).name;
       // Browsers give no microphone on plain http:// (only https or localhost).
       const msg = !window.isSecureContext ? t("err.micInsecure") : name === "NotAllowedError" ? t("err.micDenied") : name === "NotFoundError" ? t("err.micMissing") : t("err.micFailed");
@@ -724,16 +819,19 @@ class VoiceEngine {
     let track = this.micStream.getAudioTracks()[0]!;
     const stream = this.micStream;
     if (!s.inputDeviceId) void defaultMicSig().then((sig) => { if (this.micStream === stream) this.micDefaultSig = sig; });
-    this.denoised = await denoise(track, s.noiseMode).catch((e: unknown) => {
+    const denoised = await denoise(track, s.noiseMode).catch((e: unknown) => {
       console.warn("[voice] noise suppression unavailable", e);
       return null;
     });
-    if (this.micStream !== stream) { this.denoised?.stop(); this.denoised = null; return; } // closed meanwhile
+    if (this.micStream !== stream) return denoised?.stop(); // closed meanwhile
+    this.denoised = denoised;
     if (this.denoised) track = this.denoised.track; // the gate also hears the cleaned sound: fewer false opens
     // The senders get a clone so the gate can silence it while the meter still hears the original.
     this.micSendTrack = track.clone();
     this.micSendTrack.enabled = false;
-    this.micMeter = await meter(track, (db) => this.onMicLevel(db), (n) => this.onMicHoles(n)).catch(() => null);
+    const level = await meter(track, (db) => this.onMicLevel(db), (n) => this.onMicHoles(n)).catch(() => null);
+    if (this.micStream !== stream) return level?.stop();
+    this.micMeter = level;
     this.watchPtt();
     this.watchHotkeys();
   }
@@ -762,6 +860,8 @@ class VoiceEngine {
   }
 
   private closeMic() {
+    this.micEpoch++;
+    this.micOpening = null;
     this.micMeter?.stop();
     this.micMeter = null;
     this.denoised?.stop();
@@ -998,6 +1098,7 @@ class VoiceEngine {
       await conn.call("stream.watch", { userId, watching: true });
       this.refreshWatch(userId);
     } catch (e) {
+      if (this.dropped(e)) return; // asked for again when the socket is back (rejoin)
       this.forgetWatch(userId);
       useStore.getState().toast((e as Error).message, "error");
     }
@@ -1310,7 +1411,6 @@ class VoiceEngine {
       type: string; id: string; kind?: string; timestamp: number; framesPerSecond?: number; framesEncoded?: number;
       frameHeight?: number; qualityLimitationReason?: string; encoderImplementation?: string; pliCount?: number; firCount?: number;
       bytesSent?: number; targetBitrate?: number; totalEncodeTime?: number; nackCount?: number; fractionLost?: number;
-      selectedCandidatePairId?: string; availableOutgoingBitrate?: number; currentRoundTripTime?: number;
     };
     const kbps = (bits: number | undefined) => (typeof bits === "number" ? `${Math.round(bits / 1000)}k` : "-");
     const tick = async () => {
@@ -1349,11 +1449,8 @@ class VoiceEngine {
           let path = "";
           const whole = await link.pc.getStats().catch(() => null);
           if (whole) {
-            const byId = new Map<string, Stat>();
-            whole.forEach((s: Stat) => byId.set(s.id, s));
-            const transport = [...byId.values()].find((s) => s.type === "transport" && s.selectedCandidatePairId);
-            const pair = transport?.selectedCandidatePairId ? byId.get(transport.selectedCandidatePairId) : undefined;
-            if (pair) path = ` avail ${kbps(pair.availableOutgoingBitrate)} rtt ${typeof pair.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : "-"}ms`;
+            const used = usedPath(whole);
+            if (used.pair) path = ` via ${used.path ?? "?"} avail ${kbps(used.pair.availableOutgoingBitrate as number | undefined)} rtt ${used.rttMs ?? "-"}ms`;
           }
           parts.push(`${nameOf(link.userId)}${impl ? `[${impl}]` : ""} ${layer}${rate}${path}${loss}`);
         }
@@ -1489,21 +1586,11 @@ class VoiceEngine {
       const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
       const all = [...byId.values()];
 
-      // The candidate pair in use: named by the transport; older Firefox marks it "selected" instead.
-      const viaTransport = all.find((x) => x.type === "transport" && str(x.selectedCandidatePairId));
-      const pair = (viaTransport && byId.get(viaTransport.selectedCandidatePairId as string))
-        ?? all.find((x) => x.type === "candidate-pair" && (x.selected === true || (x.nominated === true && x.state === "succeeded")));
-      let sent = 0, recv = 0;
-      if (pair) {
-        const local = byId.get(str(pair.localCandidateId) ?? ""), remote = byId.get(str(pair.remoteCandidateId) ?? "");
-        const lt = str(local?.candidateType), rt = str(remote?.candidateType);
-        if (lt && rt) row.path = lt === "relay" || rt === "relay" ? "relay" : lt === "host" && rt === "host" ? "local" : "direct";
-        row.protocol = str(local?.relayProtocol) ?? str(local?.protocol);
-        const rtt = num(pair.currentRoundTripTime);
-        if (rtt !== null) row.rttMs = Math.max(1, Math.round(rtt * 1000));
-        sent = num(pair.bytesSent) ?? 0;
-        recv = num(pair.bytesReceived) ?? 0;
-      }
+      const used = usedPath(report);
+      row.path = used.path;
+      row.protocol = used.protocol;
+      row.rttMs = used.rttMs;
+      const sent = num(used.pair?.bytesSent) ?? 0, recv = num(used.pair?.bytesReceived) ?? 0;
 
       let lost = 0, got = 0, jitter: number | null = null;
       const video = (x: Stat): string | null => {
@@ -1554,6 +1641,29 @@ class VoiceEngine {
     }
     return { sendBytes, recvBytes, framesDecoded, audioRecvBytes };
   }
+}
+
+type RtcStat = Record<string, unknown> & { type: string; id: string };
+
+/** The candidate pair a connection uses, and what it means: same network, direct or through the TURN relay. */
+function usedPath(report: RTCStatsReport): { pair: RtcStat | undefined; path: PeerStats["path"]; protocol: string | null; rttMs: number | null } {
+  const byId = new Map<string, RtcStat>();
+  report.forEach((x: RtcStat) => byId.set(x.id, x));
+  const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+  const all = [...byId.values()];
+  // Named by the transport; older Firefox marks it "selected" instead.
+  const transport = all.find((x) => x.type === "transport" && str(x.selectedCandidatePairId));
+  const pair = (transport && byId.get(transport.selectedCandidatePairId as string))
+    ?? all.find((x) => x.type === "candidate-pair" && (x.selected === true || (x.nominated === true && x.state === "succeeded")));
+  const local = byId.get(str(pair?.localCandidateId) ?? ""), remote = byId.get(str(pair?.remoteCandidateId) ?? "");
+  const lt = str(local?.candidateType), rt = str(remote?.candidateType);
+  const rtt = pair?.currentRoundTripTime;
+  return {
+    pair,
+    path: !lt || !rt ? null : lt === "relay" || rt === "relay" ? "relay" : lt === "host" && rt === "host" ? "local" : "direct",
+    protocol: str(local?.relayProtocol) ?? str(local?.protocol),
+    rttMs: typeof rtt === "number" && Number.isFinite(rtt) ? Math.max(1, Math.round(rtt * 1000)) : null,
+  };
 }
 
 export const voice = new VoiceEngine();

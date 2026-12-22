@@ -39,7 +39,7 @@ export function PingButton({ icon }: { icon?: boolean }) {
 export function ConnectionStats({ onClose }: { onClose: () => void }) {
   const { peers } = useCallStats();
   const serverPing = useStore((st) => st.ping);
-  const relayOnly = useVoiceSettings((x) => x.relayOnly);
+  const relayOnly = useVoiceSettings((x) => x.turnMode === "always");
   useEffect(() => void voice.refreshStats(), []);
   // Re-read on every sample: the relay list comes with the call.
   const hasRelay = voice.hasRelay();

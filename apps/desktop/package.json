@@ -1,6 +1,6 @@
 {
   "name": "@nooxcord/desktop",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "description": "NooXCord desktop app",
   "author": "NooXRii",
@@ -8,6 +8,7 @@
   "scripts": {
     "build:main": "node build.mjs",
     "dev": "node build.mjs && concurrently -k -n web,app \"pnpm --filter @nooxcord/client dev\" \"wait-on tcp:5173 && cross-env NX_DEV_URL=http://localhost:5173 electron .\"",
+    "test": "node test/remote-input.mjs",
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {

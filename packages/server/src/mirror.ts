@@ -19,6 +19,8 @@ const FK_PREFIX = "_nxfk_";
 const BATCH_STATEMENTS = 200;
 const BATCH_BYTES = 2 * 1024 * 1024;
 const PAGE = 500;
+/** Rows per read of a table with file contents (512 KB each): a page of 500 would be 250 MB in memory. */
+const BLOB_PAGE = 8;
 
 const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
 const internal = (name: string) => /^(sqlite_|libsql_|_litestream)/.test(name) || name === META || name.startsWith(FK_PREFIX);
@@ -159,9 +161,10 @@ export async function pullFromRemote(client: Client, raw: DatabaseSync, log: Log
   try {
     for (const t of tables) {
       raw.exec(t.sql);
+      const page = (raw.prepare(`PRAGMA table_info(${q(t.name)})`).all() as { type: string }[]).some((c) => /blob/i.test(c.type)) ? BLOB_PAGE : PAGE;
       let after: number | bigint = -1;
       for (;;) {
-        const rs: ResultSet = await client.execute({ sql: `SELECT rowid AS _nx_rowid, * FROM ${q(t.name)} WHERE rowid > ? ORDER BY rowid LIMIT ${PAGE}`, args: [after] });
+        const rs: ResultSet = await client.execute({ sql: `SELECT rowid AS _nx_rowid, * FROM ${q(t.name)} WHERE rowid > ? ORDER BY rowid LIMIT ${page}`, args: [after] });
         if (!rs.rows.length) break;
         const cols = rs.columns.slice(1);
         const ins = raw.prepare(`INSERT INTO ${q(t.name)} (rowid, ${cols.map(q).join(", ")}) VALUES (${["?", ...cols.map(() => "?")].join(", ")})`);
@@ -170,7 +173,7 @@ export async function pullFromRemote(client: Client, raw: DatabaseSync, log: Log
           rows++;
         }
         after = rs.rows[rs.rows.length - 1]!._nx_rowid as number | bigint;
-        if (rs.rows.length < PAGE) break;
+        if (rs.rows.length < page) break;
       }
     }
     for (const o of objs) if (o.type !== "table") raw.exec(o.sql);
@@ -238,11 +241,13 @@ export async function pushToRemote(client: Client, raw: DatabaseSync, version: n
     for (const t of tables) {
       const cols = (raw.prepare(`PRAGMA table_info(${q(t.name)})`).all() as { name: string }[]).map((c) => c.name);
       const sql = `INSERT INTO ${q(t.name)} (rowid, ${cols.map(q).join(", ")}) VALUES (${["?", ...cols.map(() => "?")].join(", ")})`;
-      let buf: Stmt[] = [];
+      let buf: Stmt[] = [], bytes = 0;
       for (const r of raw.prepare(`SELECT rowid AS _nx_rowid, * FROM ${q(t.name)} ORDER BY rowid`).iterate() as Iterable<Record<string, SQLInputValue>>) {
-        buf.push({ sql, args: [r._nx_rowid!, ...cols.map((c) => r[c] ?? null)].map(toInValue) });
+        const st: Stmt = { sql, args: [r._nx_rowid!, ...cols.map((c) => r[c] ?? null)].map(toInValue) };
+        buf.push(st);
+        bytes += stmtBytes(st);
         rows++;
-        if (buf.length >= BATCH_STATEMENTS) { for (const c of chunks(buf)) await tx.batch(c as InStatement[]); buf = []; }
+        if (buf.length >= BATCH_STATEMENTS || bytes >= BATCH_BYTES) { for (const c of chunks(buf)) await tx.batch(c as InStatement[]); buf = []; bytes = 0; }
       }
       for (const c of chunks(buf)) await tx.batch(c as InStatement[]);
     }

@@ -78,6 +78,15 @@ export class Api {
     return r?.p ?? 0;
   }
 
+  /**
+   * Role positions alone do not say who is stronger (roles made later rank above "Yönetici"): whoever is
+   * not an administrator may only touch roles that hold nothing they do not have themselves.
+   */
+  private needRolePerms(guildId: string, userId: string, rolePerms: number): void {
+    const mine = this.store.perms(guildId, userId);
+    if (!has(mine, P.ADMINISTRATOR) && (rolePerms & ~mine) !== 0) fail("forbidden", "Sende olmayan yetkileri taşıyan bir rolü yönetemezsin.");
+  }
+
   private pushPerms(guildId: string): void {
     for (const uid of this.store.memberUserIds(guildId)) {
       this.hub.toUser(uid, "perms.update", { guildId, myPerms: this.store.perms(guildId, uid) });
@@ -346,6 +355,7 @@ export class Api {
       if (!role) fail("not_found", "Rol bulunamadı.");
       const myPerms = this.need(role!.guildId, uid, P.MANAGE_ROLES);
       if (role!.position >= this.topPosition(role!.guildId, uid)) fail("forbidden", "Bu rol senin rolünden yüksek.");
+      this.needRolePerms(role!.guildId, uid, role!.perms);
       if (p.perms !== undefined && !has(myPerms, P.ADMINISTRATOR) && (p.perms & ~myPerms) !== 0) fail("forbidden", "Sahip olmadığın yetkileri veremezsin.");
       if (p.name !== undefined && !role!.isDefault) this.db.run("UPDATE roles SET name = ? WHERE id = ?", p.name, role!.id);
       if (p.color !== undefined) this.db.run("UPDATE roles SET color = ? WHERE id = ?", p.color, role!.id);
@@ -362,6 +372,7 @@ export class Api {
       this.need(role!.guildId, uid, P.MANAGE_ROLES);
       if (role!.isDefault) fail("bad_request", "Varsayılan rol silinemez.");
       if (role!.position >= this.topPosition(role!.guildId, uid)) fail("forbidden", "Bu rol senin rolünden yüksek.");
+      this.needRolePerms(role!.guildId, uid, role!.perms);
       this.db.run("DELETE FROM roles WHERE id = ?", role!.id);
       this.hub.toUsers(this.store.memberUserIds(role!.guildId), "role.delete", { guildId: role!.guildId, roleId: role!.id });
       this.pushPerms(role!.guildId);
@@ -382,6 +393,7 @@ export class Api {
         if (!r || r.isDefault) fail("bad_request", "Geçersiz rol.");
         const changed = current.includes(rid) !== wanted.has(rid);
         if (changed && r!.position >= top) fail("forbidden", `"${r!.name}" rolünü yönetemezsin.`);
+        if (changed) this.needRolePerms(p.guildId, uid, r!.perms);
       }
       this.db.tx(() => {
         this.db.run("DELETE FROM member_roles WHERE guild_id = ? AND user_id = ?", p.guildId, p.userId);
@@ -390,6 +402,7 @@ export class Api {
       const m = this.store.member(p.guildId, p.userId)!;
       this.hub.toUsers(this.store.memberUserIds(p.guildId), "member.update", m);
       this.hub.toUser(p.userId, "perms.update", { guildId: p.guildId, myPerms: this.store.perms(p.guildId, p.userId) });
+      this.media?.refreshPerms(p.guildId); // what the role allowed in voice (stream, camera, control) ends now
       return m;
     },
 
@@ -404,6 +417,7 @@ export class Api {
     if (target === g.ownerId) fail("forbidden", "Sunucu sahibi atılamaz.");
     if (!this.store.isMember(guildId, target)) fail("not_found", "Üye bulunamadı.");
     if (this.topPosition(guildId, target) >= this.topPosition(guildId, uid)) fail("forbidden", "Bu üyenin rolü seninkinden yüksek veya eşit.");
+    if (has(this.store.perms(guildId, target), P.ADMINISTRATOR) && !has(this.store.perms(guildId, uid), P.ADMINISTRATOR)) fail("forbidden", "Bir yöneticiyi yalnızca yöneticiler atabilir.");
     this.media?.evict(guildId, target);
     this.db.tx(() => {
       this.db.run("DELETE FROM members WHERE guild_id = ? AND user_id = ?", guildId, target);

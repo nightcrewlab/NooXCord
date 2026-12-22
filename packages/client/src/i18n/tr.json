@@ -411,7 +411,13 @@
   "stats.hideIpOn": "IP gizleme açık: bağlantıların aktarma sunucusundan geçiyor.",
   "stats.hideIpIdle": "IP gizleme açık ama sunucuda TURN yok; şu an etkisiz.",
   "settings.privacy": "Gizlilik",
-  "settings.relayOnly": "IP adresimi gizle",
-  "settings.relayOnlyDesc": "Ses ve yayın yalnızca sunucunun aktarma (TURN) sunucusundan geçer; konuştuğun kişiler IP adresini göremez. Gecikme biraz artar. Sunucuda TURN yoksa etkisizdir. Sese bir sonraki katılışında geçerli olur.",
+  "settings.turn": "Aktarma sunucusu (TURN)",
+  "settings.turn.auto": "Otomatik",
+  "settings.turn.always": "Her zaman (IP gizle)",
+  "settings.turn.off": "Kapalı",
+  "settings.turnDesc.auto": "Önce doğrudan bağlanılır; aktarma yalnızca doğrudan bağlanılamayan kişi için kullanılır.",
+  "settings.turnDesc.always": "Ses ve yayın yalnızca aktarmadan geçer; konuştuğun kişiler IP adresini göremez. Gecikme artar ve sunucunun aktarma kotası harcanır. Sunucuda TURN yoksa etkisizdir.",
+  "settings.turnDesc.off": "Sen aktarmayı hiç kullanmazsın. Karşındaki kişi kullanıyorsa onunla yine aktarma üzerinden bağlanabilirsin; ikiniz de kapatırsanız ve ağ izin vermezse bağlantı kurulamaz.",
+  "settings.turnNext": "Sese bir sonraki katılışında geçerli olur.",
   "settings.ping": "Ping"
 }

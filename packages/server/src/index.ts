@@ -99,7 +99,9 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
   const syncInfo = () => Object.assign(info, { allowRegistration: config.allowRegistration, allowGuests: config.allowGuests, guestPassword: !!config.guestPassword });
   syncInfo();
 
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024, trustProxy: true });
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024, trustProxy: true,
+    // Default 100: too short for long file names and for the image address inside "/proxy/img/<sig>/<address>".
+    routerOptions: { maxParamLength: 4096 } });
 
   // Token auth only (the one cookie is read by "/api/auth/resume" alone), so any origin may call the API: the desktop app loads from file:// or a dev server.
   app.addHook("onRequest", async (req, reply) => {
@@ -320,12 +322,15 @@ export async function startHost(opts: HostOptions): Promise<RunningHost> {
   api.media = media;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false });
   app.server.on("upgrade", (req, socket, head) => {
-    const pathname = new URL(req.url ?? "/", "http://x").pathname;
-    if (pathname !== "/ws") return socket.destroy();
+    // Not new URL(): it throws on a path like "//", and an exception here would take the whole host down.
+    if ((req.url ?? "").split("?")[0] !== "/ws") return socket.destroy();
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
 
   wss.on("connection", (ws, req: import("node:http").IncomingMessage) => {
+    // A frame that breaks the protocol (too large, malformed) emits "error" before "close"; without a
+    // listener Node ends the process, so anyone could stop the host without even signing in.
+    ws.on("error", (e: Error) => console.error("[ws] protocol error, socket closed:", e.message));
     const fwd = req.headers["x-forwarded-for"];
     const ip = clientIp(req.headers, (typeof fwd === "string" ? fwd.split(",")[0]!.trim() : "") || req.socket.remoteAddress);
     let conn: Conn | null = null;

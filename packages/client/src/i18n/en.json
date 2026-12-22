@@ -411,7 +411,13 @@
   "stats.hideIpOn": "IP hiding is on: your connections go through the relay server.",
   "stats.hideIpIdle": "IP hiding is on, but the server has no TURN relay; it has no effect right now.",
   "settings.privacy": "Privacy",
-  "settings.relayOnly": "Hide my IP address",
-  "settings.relayOnlyDesc": "Voice and streams go only through the server's relay (TURN), so the people you talk to cannot see your IP address. Adds a little delay. No effect while the server has no TURN relay. Applies the next time you join voice.",
+  "settings.turn": "Relay server (TURN)",
+  "settings.turn.auto": "Automatic",
+  "settings.turn.always": "Always (hide my IP)",
+  "settings.turn.off": "Off",
+  "settings.turnDesc.auto": "Connects directly first; the relay is used only for a person who cannot be reached directly.",
+  "settings.turnDesc.always": "Voice and streams go only through the relay, so the people you talk to cannot see your IP address. Adds delay and uses the server's relay quota. No effect while the server has no TURN relay.",
+  "settings.turnDesc.off": "You never use the relay. If the other person uses it, you may still be connected through it; if both of you turn it off and the network does not allow a direct connection, you cannot connect.",
+  "settings.turnNext": "Applies the next time you join voice.",
   "settings.ping": "Ping"
 }
