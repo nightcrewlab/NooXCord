@@ -37,6 +37,11 @@ export function VoiceStage({ guildId, channel, onShare }: { guildId: string; cha
   const camIds = v.camStage.filter((id) => hasCam(id) && states.some((x) => x.userId === id));
   // Theater: watched streams (and enlarged cameras) fill the stage, everyone else sits in a strip under it (CLAUDE.md §6.4).
   const theater = here && watchedIds.length > 0;
+  // Streams to pick or cameras on: those get the room, people without a camera go small to the bottom.
+  const cards = unwatched.length > 0 || !!v.sharing;
+  const onCam = states.filter((x) => hasCam(x.userId));
+  const busy = cards || onCam.length > 0;
+  const offCam: StripItem[] = states.filter((x) => !hasCam(x.userId)).map((state) => ({ state, show: "avatar" }));
 
   return (
     <main className={layout.card}>
@@ -76,10 +81,9 @@ export function VoiceStage({ guildId, channel, onShare }: { guildId: string; cha
           {pop.node}
         </div>
       ) : (
-        <div className={s.stage}>
+        <div className={cx(s.stage, busy && s.withStrip)}>
           <div className={s.stageScroll}>
-
-            {(unwatched.length > 0 || v.sharing) && (
+            {cards && (
               <section>
                 <div className={s.sectionTitle}>{t("stream.live")}</div>
                 <div className={s.cards}>
@@ -89,13 +93,16 @@ export function VoiceStage({ guildId, channel, onShare }: { guildId: string; cha
               </section>
             )}
 
-            <section>
-              <div className={s.sectionTitle}>{t("voice.participants", { n: states.length })}</div>
-              <div className={s.people}>
-                {states.map((x) => <Person key={x.userId} state={x} onVolume={pop.open} isMe={x.userId === meId} />)}
-              </div>
-            </section>
+            {(!busy || onCam.length > 0) && (
+              <section className={s.peopleSection}>
+                <div className={s.sectionTitle}>{busy ? t("voice.cameras", { n: onCam.length }) : t("voice.participants", { n: states.length })}</div>
+                <div className={s.people}>
+                  {(busy ? onCam : states).map((x) => <Person key={x.userId} state={x} onVolume={pop.open} isMe={x.userId === meId} />)}
+                </div>
+              </section>
+            )}
           </div>
+          {busy && offCam.length > 0 && <ParticipantStrip items={offCam} meId={meId} onVolume={pop.open} />}
           <CallControls guildId={guildId} onShare={onShare} />
           {pop.node}
         </div>
@@ -133,7 +140,7 @@ function stripItems(states: VoiceState[], watchedIds: string[], camIds: string[]
   });
 }
 
-/** Theater view: people in the channel (cameras small, speaking ring), collapsible with a small handle. */
+/** People in the channel in a small row above the controls (cameras small, speaking ring), collapsible with a small handle. */
 function ParticipantStrip({ items, meId, onVolume }: { items: StripItem[]; meId: string | undefined; onVolume: (e: React.MouseEvent, id: string, name: string) => void }) {
   const hidden = useVoiceSettings((x) => x.stripHidden);
   const toggle = () => useVoiceSettings.getState().set({ stripHidden: !hidden });

@@ -435,6 +435,26 @@ export async function voiceSelfTest(): Promise<void> {
     await sleep(600);
     const cWatch = await js<number>(c, `Object.keys(window.__nx.useVoice.getState().watching).length`);
     check("stream stop removes it for viewers", cWatch === 0, `${cWatch}`);
+    // C watches nothing now: B's stream card and the cameras (A, C) on top, B (no camera) small at the bottom.
+    const people = await js<{ big: number; cams: number; strip: number; below: boolean }>(c, `(() => {
+      const main = document.querySelector("main"), q = (n) => [...main.querySelectorAll("[class*=_" + n + "_]")];
+      const persons = q("person"), strip = q("strip")[0], scroll = q("stageScroll")[0];
+      return { big: persons.filter((x) => !x.querySelector("video")).length, cams: persons.filter((x) => x.querySelector("video")).length,
+        strip: q("stripItem").length, below: !!strip && strip.getBoundingClientRect().top >= scroll.getBoundingClientRect().bottom - 1 };
+    })()`);
+    check("people without a camera sit small under the streams and cameras", people.big === 0 && people.cams === 2 && people.strip === 1 && people.below, JSON.stringify(people));
+    // A click on someone in the member list opens their profile card; Escape closes it.
+    const card = await js<{ size: number; open: boolean; closed: boolean }>(c, `(async () => {
+      const wait = () => new Promise((r) => setTimeout(r, 300));
+      const dialog = () => document.querySelector("[role=dialog] [class*=_profile_]");
+      const st = window.__nx.useStore.getState(); if (!st.showMembers) { st.toggleMembers(); await wait(); } // the phone layout closed it
+      const row = document.querySelector("aside [class*=_member_]"), name = row.querySelector("[class*=_name_]").textContent;
+      row.click(); await wait();
+      const d = dialog(), open = !!d && d.querySelector("h2").textContent.includes(name), size = d ? d.querySelector("[class*=_avatar_]").offsetWidth : 0;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); await wait();
+      return { size, open, closed: !dialog() };
+    })()`);
+    check("member list: a click opens the profile card with a large picture", card.open && card.closed && card.size === 232, JSON.stringify(card));
     await js(c, `window.__nx.voice.stopCamera()`);
     await sleep(600);
     const camGone = await js<[boolean, number]>(b, `[!(${JSON.stringify(idc)} in window.__nx.useVoice.getState().cams), window.__nx.useStore.getState().guilds[${G}].voice.filter(v => v.camera).length]`);

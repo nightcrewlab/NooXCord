@@ -143,7 +143,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 }
 
 // ---------- Avatar ----------
-const STATUS_COLOR: Record<string, string> = { online: "var(--nx-speaking)", idle: "var(--nx-warn)", dnd: "var(--nx-live)" };
+export const STATUS_COLOR: Record<string, string> = { online: "var(--nx-speaking)", idle: "var(--nx-warn)", dnd: "var(--nx-live)" };
 
 export function Avatar({ user, size = 36, presence = false, ring }: { user: Pick<PublicUser, "id" | "nickname" | "avatar"> & Partial<PublicUser>; size?: number; presence?: boolean; ring?: string }) {
   const http = useStore((st) => st.http);
