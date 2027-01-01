@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Icon } from "@nooxcord/icons";
 import { P, has, type Channel, type VoiceState } from "@nooxcord/shared";
 import { t } from "../../i18n";
-import { useVoice, voice, type WatchedStream } from "../../media/engine";
+import { camKey, useVoice, voice, type WatchedStream } from "../../media/engine";
 import { remote, remoteCapable, useRemote } from "../../media/remote";
 import { useVoiceSettings } from "../../media/settings";
 import { platform } from "../../platform";
@@ -24,7 +24,7 @@ export function VoiceStage({ guildId, channel, onShare }: { guildId: string; cha
   const showMembers = useStore((st) => st.showMembers);
   const toggleMembers = useStore((st) => st.toggleMembers);
   const meId = useStore((st) => st.me?.id);
-  const v = useVoice(useShallow((x) => ({ channelId: x.channelId, status: x.status, watching: x.watching, focus: x.focus, sharing: x.sharing })));
+  const v = useVoice(useShallow((x) => ({ channelId: x.channelId, status: x.status, watching: x.watching, focus: x.focus, sharing: x.sharing, camStage: x.camStage, cams: x.cams, camera: x.camera })));
   const otherChannel = useStore((st) => (v.channelId && v.channelId !== channel.id ? Object.values(st.guilds).flatMap((g) => g.channels).find((c) => c.id === v.channelId) : undefined));
   const pop = useVolumePopover();
   const here = v.channelId === channel.id;
@@ -33,7 +33,9 @@ export function VoiceStage({ guildId, channel, onShare }: { guildId: string; cha
   const streams = states.filter((x) => x.stream);
   const watchedIds = Object.keys(v.watching).filter((id) => streams.some((x) => x.userId === id));
   const unwatched = streams.filter((x) => !(x.userId in v.watching));
-  // Theater: a watched stream fills the stage, everyone else sits in a strip under it (CLAUDE.md §6.4).
+  const hasCam = (id: string) => (id === meId ? !!v.camera : id in v.cams);
+  const camIds = v.camStage.filter((id) => hasCam(id) && states.some((x) => x.userId === id));
+  // Theater: watched streams (and enlarged cameras) fill the stage, everyone else sits in a strip under it (CLAUDE.md §6.4).
   const theater = here && watchedIds.length > 0;
 
   return (
@@ -66,10 +68,10 @@ export function VoiceStage({ guildId, channel, onShare }: { guildId: string; cha
       ) : theater ? (
         <div className={cx(s.stage, s.theater)}>
           <div className={s.theaterMain}>
-            <WatchArea ids={watchedIds} focus={v.focus} states={states} />
+            <WatchArea ids={watchedIds} camIds={camIds} focus={v.focus} states={states} meId={meId} />
           </div>
           {v.sharing && meId && <OwnStreamBar state={states.find((x) => x.userId === meId)} />}
-          <ParticipantStrip states={states.filter((x) => !watchedIds.includes(x.userId))} meId={meId} onVolume={pop.open} />
+          <ParticipantStrip items={stripItems(states, watchedIds, camIds, hasCam, meId)} meId={meId} onVolume={pop.open} />
           <CallControls guildId={guildId} onShare={onShare} />
           {pop.node}
         </div>
@@ -117,42 +119,55 @@ function OwnStreamBar({ state }: { state: VoiceState | undefined }) {
   );
 }
 
+interface StripItem { state: VoiceState; show: "stream" | "cam" | "avatar" }
+
+/** What is not on the stage: unwatched streams and small cameras (someone may have both), an avatar for the rest. */
+function stripItems(states: VoiceState[], watchedIds: string[], camIds: string[], hasCam: (id: string) => boolean, meId: string | undefined): StripItem[] {
+  return states.flatMap((state) => {
+    const id = state.userId;
+    const items: StripItem[] = [];
+    if (state.stream && id !== meId && !watchedIds.includes(id)) items.push({ state, show: "stream" });
+    if (hasCam(id) && !camIds.includes(id)) items.push({ state, show: "cam" });
+    if (!items.length && !watchedIds.includes(id) && !camIds.includes(id)) items.push({ state, show: "avatar" });
+    return items;
+  });
+}
+
 /** Theater view: people in the channel (cameras small, speaking ring), collapsible with a small handle. */
-function ParticipantStrip({ states, meId, onVolume }: { states: VoiceState[]; meId: string | undefined; onVolume: (e: React.MouseEvent, id: string, name: string) => void }) {
+function ParticipantStrip({ items, meId, onVolume }: { items: StripItem[]; meId: string | undefined; onVolume: (e: React.MouseEvent, id: string, name: string) => void }) {
   const hidden = useVoiceSettings((x) => x.stripHidden);
   const toggle = () => useVoiceSettings.getState().set({ stripHidden: !hidden });
   return (
     <div className={cx(s.strip, hidden && s.stripHidden)}>
       <button className={s.stripHandle} onClick={toggle} aria-expanded={!hidden} title={hidden ? t("voice.stripShow") : t("voice.stripHide")} aria-label={hidden ? t("voice.stripShow") : t("voice.stripHide")}>
         <Icon name={hidden ? "chevron-up" : "chevron-down"} size={16} />
-        {hidden && <span>{t("voice.participants", { n: states.length })}</span>}
+        {hidden && <span>{t("voice.participants", { n: new Set(items.map((x) => x.state.userId)).size })}</span>}
       </button>
-      {!hidden && states.length > 0 && (
+      {!hidden && items.length > 0 && (
         <div className={s.stripRow}>
-          {states.map((x) => <StripPerson key={x.userId} state={x} isMe={x.userId === meId} onVolume={onVolume} />)}
+          {items.map((x) => <StripPerson key={`${x.show}:${x.state.userId}`} state={x.state} show={x.show} isMe={x.state.userId === meId} onVolume={onVolume} />)}
         </div>
       )}
     </div>
   );
 }
 
-function StripPerson({ state, isMe, onVolume }: { state: VoiceState; isMe: boolean; onVolume: (e: React.MouseEvent, id: string, name: string) => void }) {
+function StripPerson({ state, show, isMe, onVolume }: { state: VoiceState; show: StripItem["show"]; isMe: boolean; onVolume: (e: React.MouseEvent, id: string, name: string) => void }) {
   const user = useStore((st) => st.users[state.userId]);
   const http = useStore((st) => st.http);
   const speaking = useIsSpeaking(state.channelId, state.userId);
-  const remoteCam = useVoice((x) => (isMe ? undefined : x.cams[state.userId]));
-  const myCam = useVoice((x) => (isMe ? x.camera : null));
+  const camera = useCamera(state.userId, isMe);
   const compact = usePhoneLandscape();
   if (!user) return null;
-  const cam = isMe ? (myCam ? voice.localCamera() : null) : remoteCam ?? null;
-  const live = !!state.stream && !isMe;
+  const cam = show === "cam" ? camera.stream : null;
+  const live = show === "stream" && !!state.stream;
   const thumb = live ? http?.url(state.stream!.thumbnail) : undefined;
   const name = `${user.nickname}${isMe ? ` (${t("voice.you")})` : ""}`;
   return (
     <div
-      className={cx(s.stripItem, (cam || live) && s.stripCam, speaking && s.speaking, live && s.tileClickable)}
-      title={live ? `${name} · ${t("stream.watch")}` : name}
-      onClick={() => live && void voice.watch(state.userId)}
+      className={cx(s.stripItem, (cam || live) && s.stripCam, speaking && s.speaking, (cam || live) && s.tileClickable)}
+      title={live ? `${name} · ${t("stream.watch")}` : cam ? `${name} · ${t("voice.cameraStage")}` : name}
+      onClick={() => { if (live) void voice.watch(state.userId); else if (cam) voice.stageCam(state.userId, true); }}
       onContextMenu={(e) => !isMe && onVolume(e, user.id, user.nickname)}
     >
       {live ? (
@@ -160,7 +175,12 @@ function StripPerson({ state, isMe, onVolume }: { state: VoiceState; isMe: boole
           <span className={s.stripThumb} style={thumb ? { backgroundImage: `url("${thumb}")` } : undefined}>{!thumb && <Icon name="monitor" size={24} />}</span>
           <span className={s.stripWatch}><Icon name="eye" size={18} />{t("stream.watch")}</span>
         </>
-      ) : cam ? <CamVideo stream={cam} mirror={isMe && myCam?.facing === "user"} /> : <span className={cx(s.ring, speaking && s.ringOn)}><Avatar user={user} size={compact ? 28 : 48} /></span>}
+      ) : cam ? (
+        <>
+          <CamVideo stream={cam} mirror={camera.mirror} />
+          <span className={s.stripWatch}><Icon name="fullscreen" size={18} />{t("stream.focus")}</span>
+        </>
+      ) : <span className={cx(s.ring, speaking && s.ringOn)}><Avatar user={user} size={compact ? 28 : 48} /></span>}
       <span className={s.stripIcons}>
         {(state.muted || state.suppressed) && <Icon name="mic-off" size={14} label={t("voice.mute")} />}
         {state.deafened && <Icon name="headphones-off" size={14} label={t("voice.deafen")} />}
@@ -179,17 +199,15 @@ function JoinFace({ userId }: { userId: string }) {
 function Person({ state, onVolume, isMe }: { state: VoiceState; onVolume: (e: React.MouseEvent, id: string, name: string) => void; isMe: boolean }) {
   const user = useStore((st) => st.users[state.userId]);
   const speaking = useIsSpeaking(state.channelId, state.userId);
-  const remoteCam = useVoice((x) => (isMe ? undefined : x.cams[state.userId]));
-  const myCam = useVoice((x) => (isMe ? x.camera : null));
+  const { stream: cam, mirror } = useCamera(state.userId, isMe);
   const compact = usePhoneLandscape();
-  const [big, setBig] = useState(false);
+  const big = useVoice((x) => x.camStage.includes(state.userId)); // stays big next to a stream watched later
   if (!user) return null;
-  const cam = isMe ? (myCam ? voice.localCamera() : null) : remoteCam ?? null;
   if (cam) {
     return (
       <div className={cx(s.person, s.personCam, big && s.personCamBig, speaking && s.speaking)} title={t("voice.cameraBig")}
-        onClick={() => setBig(!big)} onContextMenu={(e) => !isMe && onVolume(e, user.id, user.nickname)}>
-        <CamVideo stream={cam} mirror={isMe && myCam?.facing === "user"} />
+        onClick={() => voice.stageCam(state.userId, !big)} onContextMenu={(e) => !isMe && onVolume(e, user.id, user.nickname)}>
+        <CamVideo stream={cam} mirror={mirror} />
         <span className={s.personIcons}>
           {(state.muted || state.suppressed) && <Icon name="mic-off" size={16} label={state.suppressed ? t("voice.suppressed") : t("voice.mute")} />}
           {state.deafened && <Icon name="headphones-off" size={16} label={t("voice.deafen")} />}
@@ -214,6 +232,13 @@ function Person({ state, onVolume, isMe }: { state: VoiceState; onVolume: (e: Re
       </div>
     </div>
   );
+}
+
+/** Someone's camera (mine: the local one), null while it is off. */
+function useCamera(userId: string, isMe: boolean): { stream: MediaStream | null; mirror: boolean } {
+  const theirs = useVoice((x) => (isMe ? undefined : x.cams[userId]));
+  const mine = useVoice((x) => (isMe ? x.camera : null));
+  return isMe ? { stream: mine ? voice.localCamera() : null, mirror: mine?.facing === "user" } : { stream: theirs ?? null, mirror: false };
 }
 
 /** Camera video: no audio, fills its tile; the self view is mirrored like a mirror. */
@@ -310,24 +335,64 @@ function ViewerList({ viewers, controllerId }: { viewers: string[]; controllerId
 }
 
 /**
- * Streams being watched. Several: side by side; clicking one makes it fill the stage and hides the others,
- * clicking the focused one goes back to side by side. One: it fills the stage.
+ * Watched streams and enlarged cameras. Several: side by side (one stream with cameras: the stream large,
+ * the cameras in a column beside it); clicking one makes it fill the stage and hides the others,
+ * clicking it again goes back. One: it fills the stage.
  */
-function WatchArea({ ids, focus, states }: { ids: string[]; focus: string | null; states: VoiceState[] }) {
+function WatchArea({ ids, camIds, focus, states, meId }: { ids: string[]; camIds: string[]; focus: string | null; states: VoiceState[]; meId: string | undefined }) {
   const watching = useVoice((x) => x.watching);
-  const focused = focus && ids.includes(focus) ? focus : null;
-  if (focused && ids.length > 1) {
-    return (
-      <div className={s.watchFocus}>
-        <WatchTile userId={focused} w={watching[focused] ?? null} state={states.find((x) => x.userId === focused)} big onPick={() => voice.setFocus(null)} />
-      </div>
-    );
-  }
+  const many = ids.length + camIds.length > 1;
+  const focused = many && focus && (ids.includes(focus) || camIds.some((id) => camKey(id) === focus)) ? focus : null;
+  const streams = focused ? ids.filter((id) => id === focused) : ids;
+  const cams = focused ? camIds.filter((id) => camKey(id) === focused) : camIds;
+  const pick = (key: string) => (many ? () => voice.setFocus(focused ? null : key) : undefined);
+  const beside = streams.length === 1 && cams.length > 0;
+  const camTiles = cams.map((id) => <CamTile key={id} userId={id} isMe={id === meId} state={states.find((x) => x.userId === id)} focused={!!focused} onPick={pick(camKey(id))} />);
   return (
-    <div className={ids.length === 1 ? s.watchFocus : s.watchGrid}>
-      {ids.map((id) => <WatchTile key={id} userId={id} w={watching[id] ?? null} state={states.find((x) => x.userId === id)} big={ids.length === 1} onPick={ids.length > 1 ? () => voice.setFocus(id) : undefined} />)}
+    <div className={beside ? s.watchBeside : streams.length + cams.length === 1 ? s.watchFocus : s.watchGrid}>
+      {streams.map((id) => <WatchTile key={id} userId={id} w={watching[id] ?? null} state={states.find((x) => x.userId === id)} big={streams.length === 1} focused={!!focused} onPick={pick(id)} />)}
+      {beside ? <div className={s.camColumn}>{camTiles}</div> : camTiles}
     </div>
   );
+}
+
+/** An enlarged camera on the stage. */
+function CamTile({ userId, isMe, state, focused, onPick }: { userId: string; isMe: boolean; state: VoiceState | undefined; focused: boolean; onPick?: () => void }) {
+  const user = useStore((st) => st.users[userId]);
+  const speaking = useIsSpeaking(state?.channelId ?? "", userId);
+  const { stream, mirror } = useCamera(userId, isMe);
+  const ref = useRef<HTMLDivElement>(null);
+  const { bar, showBar } = useTouchBar();
+  if (!stream) return null;
+  return (
+    <div ref={ref} className={cx(s.tile, focused && s.big, onPick && s.tileClickable, speaking && s.tileSpeaking)} onClick={() => { showBar(); if (!(document as FsDoc).fullscreenElement && !(document as FsDoc).webkitFullscreenElement) onPick?.(); }}>
+      <CamVideo stream={stream} mirror={mirror} />
+      <div className={cx(s.tileBar, bar && s.tileBarOn)} onClick={(e) => { e.stopPropagation(); showBar(); }}>
+        <div className={s.tileName}><span>{user?.nickname}{isMe ? ` (${t("voice.you")})` : ""}</span></div>
+        {onPick && <FocusButton focused={focused} onPick={onPick} />}
+        <button className={s.tileBtn} title={t("stream.fullscreen")} aria-label={t("stream.fullscreen")} onClick={() => { if (ref.current) void toggleFullscreen(ref.current, () => {}); }}><Icon name="fullscreen" size={16} /></button>
+        <button className={s.tileBtn} title={t("voice.cameraUnstage")} aria-label={t("voice.cameraUnstage")} onClick={() => voice.stageCam(userId, false)}><Icon name="chevron-down" size={16} /></button>
+      </div>
+    </div>
+  );
+}
+
+function FocusButton({ focused, onPick }: { focused: boolean; onPick: () => void }) {
+  const label = focused ? t("stream.grid") : t("stream.focus");
+  return <button className={s.tileBtn} title={label} aria-label={label} onClick={onPick}><Icon name={focused ? "grid" : "fullscreen"} size={16} /></button>;
+}
+
+/** Touch screens have no hover: a tap shows a tile's bar for a few seconds; using it keeps it up. */
+function useTouchBar() {
+  const [bar, setBar] = useState(false);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const showBar = () => {
+    setBar(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setBar(false), 4000);
+  };
+  return { bar, showBar };
 }
 
 type FsDoc = Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
@@ -384,23 +449,13 @@ async function togglePip(tile: HTMLElement): Promise<void> {
   } catch { /* refused (no video frame yet) */ }
 }
 
-function WatchTile({ userId, w, state, big, onPick }: { userId: string; w: WatchedStream | null; state: VoiceState | undefined; big?: boolean; onPick?: () => void }) {
+function WatchTile({ userId, w, state, big, focused, onPick }: { userId: string; w: WatchedStream | null; state: VoiceState | undefined; big: boolean; focused: boolean; onPick?: () => void }) {
   const user = useStore((st) => st.users[userId]);
   const deafened = useVoice((x) => x.deafened);
-  const focus = useVoice((x) => x.focus);
-  const many = useVoice((x) => Object.keys(x.watching).length > 1);
   const vol = useVoiceSettings((st) => st.volumes[`stream:${userId}`] ?? 1);
   const ref = useRef<HTMLDivElement>(null);
   const [pseudo, setPseudo] = useState(false);
-  // Touch screens have no hover: a tap shows the bar for a few seconds; using it keeps it up.
-  const [bar, setBar] = useState(false);
-  const barTimer = useRef(0);
-  const showBar = () => {
-    setBar(true);
-    window.clearTimeout(barTimer.current);
-    barTimer.current = window.setTimeout(() => setBar(false), 4000);
-  };
-  useEffect(() => () => window.clearTimeout(barTimer.current), []);
+  const { bar, showBar } = useTouchBar();
   useEffect(() => {
     if (!pseudo) return;
     const key = (e: KeyboardEvent) => e.key === "Escape" && setPseudo(false);
@@ -421,9 +476,7 @@ function WatchTile({ userId, w, state, big, onPick }: { userId: string; w: Watch
           <input className={s.tileVol} type="range" min={0} max={100} value={Math.round(vol * 100)} aria-label={t("voice.volume")}
             onChange={(e) => useVoiceSettings.getState().set({ volumes: { ...useVoiceSettings.getState().volumes, [`stream:${userId}`]: Number(e.target.value) / 100 } })} />
         )}
-        {many && (big && focus === userId
-          ? <button className={s.tileBtn} title={t("stream.grid")} aria-label={t("stream.grid")} onClick={() => voice.setFocus(null)}><Icon name="grid" size={16} /></button>
-          : <button className={s.tileBtn} title={t("stream.focus")} aria-label={t("stream.focus")} onClick={() => voice.setFocus(userId)}><Icon name="fullscreen" size={16} /></button>)}
+        {onPick && <FocusButton focused={focused} onPick={onPick} />}
         {canAsk && (rc.controlling
           ? <button className={cx(s.tileBtn, s.tileBtnOn)} title={t("remote.release")} aria-label={t("remote.release")} onClick={() => void remote.release()}><Icon name="hand" size={16} /></button>
           : <button className={s.tileBtn} disabled={rc.asked} title={rc.asked ? t("remote.requested") : t("remote.request")} aria-label={t("remote.request")} onClick={() => void remote.request(userId)}><Icon name="hand" size={16} /></button>)}

@@ -19,10 +19,13 @@
   --nx-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
   --nx-fast: 120ms cubic-bezier(.2, .8, .2, 1);
   --nx-gap: 8px;
+  --nx-titlebar: 0px; /* height of our own title bar; only the desktop window has one */
   color-scheme: dark;
 }
+:root.nx-frameless { --nx-titlebar: 34px; }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+#root { padding-top: var(--nx-titlebar); }
 body {
   background:
     radial-gradient(1100px 520px at -8% -12%, rgba(255, 122, 69, .11), transparent 62%),

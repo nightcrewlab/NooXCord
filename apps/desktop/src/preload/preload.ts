@@ -56,6 +56,15 @@ contextBridge.exposeInMainWorld("nx", {
       return () => ipcRenderer.removeListener("tray:action", fn);
     },
   },
+  window: {
+    control: (action: string) => ipcRenderer.send("window:control", action),
+    isMaximized: () => call("window:isMaximized"),
+    onMaximized: (cb: (maximized: boolean) => void) => {
+      const fn = (_e: unknown, maximized: boolean) => cb(!!maximized);
+      ipcRenderer.on("window:maximized", fn);
+      return () => ipcRenderer.removeListener("window:maximized", fn);
+    },
+  },
   updates: {
     get: () => call("updates:get"),
     check: () => call("updates:check"),

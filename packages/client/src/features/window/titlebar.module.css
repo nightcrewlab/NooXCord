@@ -1,0 +1,20 @@
+/* Transparent: the page's own background (with its warm glow) runs up to the window's top edge. */
+.bar {
+  position: fixed; inset: 0 0 auto; z-index: 90; height: var(--nx-titlebar);
+  display: flex; align-items: center; justify-content: space-between;
+  -webkit-app-region: drag;
+}
+/* A fullscreen stream covers the bar, but its drag area would still swallow the mouse there. */
+:global(:root:has(:fullscreen)) .bar { -webkit-app-region: no-drag; }
+.mark { padding-left: 14px; font: 700 13px/1 var(--nx-font-display); letter-spacing: -.01em; color: var(--nx-text-2); }
+.mark span { background: linear-gradient(90deg, var(--nx-accent), var(--nx-accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+.controls { display: flex; height: 100%; padding-right: 4px; -webkit-app-region: no-drag; }
+/* The button fills the strip up to the window edge; only the rounded chip inside it is drawn. */
+.btn { width: 40px; height: 100%; padding: 0; display: grid; place-items: center; border: 0; background: none; color: var(--nx-text-2); cursor: pointer; }
+.btn span { width: 34px; height: 24px; display: grid; place-items: center; border-radius: var(--nx-radius-s); transition: background var(--nx-fast), color var(--nx-fast); }
+.btn:hover span { background: var(--nx-tint); color: var(--nx-accent-2); }
+.btn:active span { background: rgba(255, 122, 69, .26); }
+.close { width: 44px; margin-right: -4px; padding-right: 4px; }
+.close:hover span { background: var(--nx-live); color: #fff; }
+.close:active span { background: color-mix(in srgb, var(--nx-live) 78%, #000); color: #fff; }

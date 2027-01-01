@@ -110,6 +110,12 @@ export interface NxBridge {
     /** nooxcord://join link opened while the app runs. */
     onJoin?(cb: (j: JoinLink) => void): () => void;
   };
+  /** The main window has no Windows title bar; the client draws it (features/window). */
+  window: {
+    control(action: "minimize" | "maximize" | "close"): void;
+    isMaximized(): Promise<boolean>;
+    onMaximized(cb: (maximized: boolean) => void): () => void;
+  };
   updates: {
     get(): Promise<UpdateState>;
     check(): Promise<UpdateState>;
@@ -146,6 +152,7 @@ export interface Platform {
   remote: NxBridge["remote"] | null;
   app: NxBridge["app"] | null;
   updates: NxBridge["updates"] | null;
+  window: NxBridge["window"] | null;
   /** Can this client start a screen share at all? */
   canShareScreen: boolean;
   isMobile: boolean;
@@ -187,6 +194,7 @@ function webPlatform(): Platform {
     remote: null,
     app: null,
     updates: null,
+    window: null,
     // Phones too where the browser offers it (Android Chrome may; iPhone Safari does not).
     canShareScreen: typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function",
     isMobile: mobile,
@@ -205,6 +213,7 @@ function desktopPlatform(nx: NxBridge): Platform {
     remote: nx.remote ?? null,
     app: nx.app ?? null,
     updates: nx.updates ?? null,
+    window: nx.window ?? null,
     canShareScreen: true,
     isMobile: false,
   };

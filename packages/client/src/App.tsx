@@ -7,6 +7,7 @@ import { DEFAULT_HOST, isEphemeralHost, isLegacyHost, platform } from "./platfor
 import { useStore } from "./state/store";
 import { ConfirmProvider, MenuProvider, Spinner, Toasts } from "./ui";
 import { RemoteLayer } from "./features/remote/Remote";
+import { TitleBar } from "./features/window/TitleBar";
 import { UpdatePopup } from "./features/updates/UpdatePopup";
 import { initNotifications } from "./features/notify/notify";
 import { initVoiceSounds } from "./features/voice/sounds";
@@ -108,6 +109,7 @@ export function App() {
   return (
     <ConfirmProvider>
       <MenuProvider>
+        <TitleBar />
         {booting ? (
           <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--nx-text-2)" }}>
             <div style={{ display: "flex", gap: 10, alignItems: "center" }}><Spinner />{t("common.loading")}</div>

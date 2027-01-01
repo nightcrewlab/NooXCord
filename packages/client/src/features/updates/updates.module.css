@@ -1,6 +1,6 @@
 .popup {
   position: fixed;
-  top: 16px;
+  top: calc(16px + var(--nx-titlebar));
   right: 16px;
   z-index: 70;
   width: min(320px, calc(100vw - 32px));

@@ -78,7 +78,10 @@ interface VoiceUi {
   micError: string | null;
   sharing: { width: number; height: number; fps: number; audio: boolean; preset: StreamPreset; codec?: string } | null;
   watching: Record<string, WatchedStream | null>; // userId -> stream (null while connecting)
+  /** What fills the stage alone: a watched stream (userId) or a camera (camKey); null = everything side by side. */
   focus: string | null;
+  /** People whose camera I enlarged: it sits on the stage, next to the watched streams. */
+  camStage: string[];
   /** My camera, while it is on. */
   camera: { facing: "user" | "environment"; canFlip: boolean } | null;
   /** Other people's cameras (userId -> video). */
@@ -109,10 +112,14 @@ export const useVoice = create<VoiceUi>()(() => ({
   sharing: null,
   watching: {},
   focus: null,
+  camStage: [],
   camera: null,
   cams: {},
   links: {},
 }));
+
+/** A camera's key in VoiceUi.focus (the same person may also stream). */
+export const camKey = (userId: string): string => `cam:${userId}`;
 
 const setV = (p: Partial<VoiceUi> | ((s: VoiceUi) => Partial<VoiceUi>)) => useVoice.setState(p);
 
@@ -362,7 +369,7 @@ class VoiceEngine {
       if (!this.micStream) idleMicContext();
       stopBackgroundCall();
     }, 1000);
-    setV({ status: "idle", guildId: null, channelId: null, watching: {}, focus: null, sharing: null, selfSpeaking: false, camera: null, cams: {}, links: {} });
+    setV({ status: "idle", guildId: null, channelId: null, watching: {}, focus: null, camStage: [], sharing: null, selfSpeaking: false, camera: null, cams: {}, links: {} });
     platform.media?.setInCall(false).catch(() => {});
   }
 
@@ -1092,8 +1099,8 @@ class VoiceEngine {
   async watch(userId: string): Promise<void> {
     const conn = this.conn;
     if (!conn || !useVoice.getState().channelId) return;
-    // First stream: it fills the stage. Another one: side by side (no focus) until one is clicked.
-    setV((s) => ({ watching: { ...s.watching, [userId]: s.watching[userId] ?? null }, focus: Object.keys(s.watching).some((id) => id !== userId) ? null : userId }));
+    // Side by side with what is already on the stage until one is clicked (alone it fills the stage anyway).
+    setV((s) => ({ watching: { ...s.watching, [userId]: s.watching[userId] ?? null }, focus: null }));
     try {
       await conn.call("stream.watch", { userId, watching: true });
       this.refreshWatch(userId);
@@ -1119,7 +1126,7 @@ class VoiceEngine {
       await this.unwatch(id);
       await this.watch(id);
     }
-    if (focus && focus in useVoice.getState().watching) this.setFocus(focus);
+    if (focus) this.setFocus(focus);
   }
 
   /** The watched stream's tracks from the current connection to that person (null while there is none). */
@@ -1145,12 +1152,20 @@ class VoiceEngine {
     setV((s) => {
       const watching = { ...s.watching };
       delete watching[userId];
-      return { watching, focus: s.focus === userId ? Object.keys(watching)[0] ?? null : s.focus };
+      return { watching, focus: s.focus === userId ? null : s.focus };
     });
   }
 
-  setFocus(userId: string | null) {
-    setV({ focus: userId });
+  setFocus(key: string | null) {
+    setV({ focus: key });
+  }
+
+  /** Puts someone's camera on the stage (next to the watched streams) or back among the participants. */
+  stageCam(userId: string, on: boolean) {
+    setV((s) => {
+      const rest = s.camStage.filter((id) => id !== userId);
+      return { camStage: on ? [...rest, userId] : rest, focus: on || s.focus === camKey(userId) ? null : s.focus };
+    });
   }
 
   // ---------- camera ----------

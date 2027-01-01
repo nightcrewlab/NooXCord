@@ -76,6 +76,14 @@ function registerIpc(): void {
     return j;
   });
   ipcMain.handle("shell:openExternal", (_e, url) => (isSafeExternal(url) ? shell.openExternal(url) : undefined));
+  // Buttons of the title bar the client draws. "close" goes through the close handler (tray setting).
+  ipcMain.on("window:control", (_e, action) => {
+    if (!mainWindow) return;
+    if (action === "minimize") mainWindow.minimize();
+    else if (action === "maximize") mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
+    else if (action === "close") mainWindow.close();
+  });
+  ipcMain.handle("window:isMaximized", () => !!mainWindow?.isMaximized());
   registerMediaIpc(() => mainWindow);
   registerRemoteIpc();
   registerTray(() => mainWindow);
@@ -118,6 +126,8 @@ function createMainWindow(): void {
     minHeight: 560,
     backgroundColor: "#0B0D11",
     title: "NooXCord",
+    // No Windows title bar: the client draws one in the app's own look (features/window/TitleBar.tsx).
+    titleBarStyle: "hidden",
     // Windows cannot load an .ico from inside app.asar (the taskbar fell back to the Electron icon): packaged copy sits next to app.asar.
     icon: app.isPackaged ? path.join(process.resourcesPath, "icon.ico") : path.join(__dirname, "../resources/icon.ico"),
     show: false,
@@ -143,6 +153,8 @@ function createMainWindow(): void {
     e.preventDefault();
     mainWindow?.hide();
   });
+  mainWindow.on("maximize", () => mainWindow?.webContents.send("window:maximized", true));
+  mainWindow.on("unmaximize", () => mainWindow?.webContents.send("window:maximized", false));
   mainWindow.on("focus", () => mainWindow?.flashFrame(false));
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternal(url)) void shell.openExternal(url);

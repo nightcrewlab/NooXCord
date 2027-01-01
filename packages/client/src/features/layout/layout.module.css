@@ -3,6 +3,7 @@
   grid-template-columns: 72px 248px minmax(0, 1fr) auto;
   padding: 10px 10px 10px 0;
 }
+:global(.nx-frameless) .shell { padding-top: 2px; } /* the title bar already leaves room above */
 .card {
   background: var(--nx-panel); border: 1px solid var(--nx-edge); border-radius: var(--nx-radius-l);
   min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden;
@@ -94,7 +95,7 @@
 .emptyTitle { font: 700 22px var(--nx-font-display); letter-spacing: -.01em; margin: 0; }
 .emptyDesc { color: var(--nx-text-2); margin: 0; }
 
-.banner { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 50; padding: 6px 14px; border-radius: 0 0 12px 12px; background: var(--nx-warn); color: #1a1405; font-weight: 600; font-size: 13px; box-shadow: 0 8px 24px -8px rgba(245, 196, 81, .6); }
+.banner { position: fixed; top: var(--nx-titlebar); left: 50%; transform: translateX(-50%); z-index: 50; padding: 6px 14px; border-radius: 0 0 12px 12px; background: var(--nx-warn); color: #1a1405; font-weight: 600; font-size: 13px; box-shadow: 0 8px 24px -8px rgba(245, 196, 81, .6); }
 
 /* ---------- mobile ---------- */
 .mShell { height: 100%; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }

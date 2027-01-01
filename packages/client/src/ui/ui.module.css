@@ -39,12 +39,12 @@
 .error { font-size: 13px; color: #ff7088; }
 
 .backdrop {
-  position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 16px;
+  position: fixed; inset: var(--nx-titlebar) 0 0; z-index: 100; display: grid; place-items: center; padding: 16px;
   background: rgba(5, 6, 9, .66); backdrop-filter: blur(10px) saturate(120%);
   animation: fade 140ms ease-out;
 }
 .modal {
-  width: min(460px, 100%); max-height: calc(100vh - 32px); overflow: auto;
+  width: min(460px, 100%); max-height: calc(100vh - 32px - var(--nx-titlebar)); overflow: auto;
   /* a thin accent line along the top edge marks every dialog */
   background:
     linear-gradient(90deg, transparent, var(--nx-accent) 30%, var(--nx-accent-2) 70%, transparent) top / 100% 1px no-repeat,
@@ -53,7 +53,7 @@
   box-shadow: 0 32px 80px rgba(0, 0, 0, .6);
   animation: pop 180ms cubic-bezier(.2, .8, .2, 1);
 }
-.modalWide { width: min(860px, 100%); height: min(640px, calc(100vh - 32px)); display: flex; overflow: hidden; }
+.modalWide { width: min(860px, 100%); height: min(640px, calc(100vh - 32px - var(--nx-titlebar))); display: flex; overflow: hidden; }
 .modalMedium { width: min(720px, 100%); }
 .modalHead { display: flex; align-items: flex-start; gap: 12px; padding: 20px 20px 8px; }
 .modalTitle { font: 700 20px/1.25 var(--nx-font-display); margin: 0; flex: 1; }

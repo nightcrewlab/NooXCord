@@ -103,9 +103,9 @@
 .textarea::placeholder { color: var(--nx-text-3); }
 .readonly { padding: 14px 16px; color: var(--nx-text-3); font-size: 14px; display: flex; gap: 8px; align-items: center; }
 
-.lightbox { position: fixed; inset: 0; z-index: 150; background: rgba(0, 0, 0, .85); display: grid; place-items: center; cursor: zoom-out; animation: fade .12s; }
+.lightbox { position: fixed; inset: var(--nx-titlebar) 0 0; z-index: 150; background: rgba(0, 0, 0, .85); display: grid; place-items: center; cursor: zoom-out; animation: fade .12s; }
 .lightbox img { max-width: 92vw; max-height: 88vh; border-radius: 8px; box-shadow: 0 20px 60px rgba(0, 0, 0, .6); }
-.lightboxBar { position: fixed; top: 16px; right: 16px; display: flex; gap: 8px; }
+.lightboxBar { position: fixed; top: calc(16px + var(--nx-titlebar)); right: 16px; display: flex; gap: 8px; }
 @keyframes fade { from { opacity: 0 } }
 
 @media (pointer: coarse) {

@@ -412,6 +412,25 @@ export async function voiceSelfTest(): Promise<void> {
     await sleep(800);
     const bSends = await linksOf(b);
     check("unwatching stops that viewer's copy of the stream", bSends[idc]?.screen === false && bSends[ida]?.screen === true, JSON.stringify(bSends));
+    // C watches A's stream while A's camera is on too: the camera waits in the strip, a click puts it beside
+    // the stream, either one can fill the stage alone, and it can go back to the strip.
+    const camStage = await js<{ steps: number[]; ratio: number; fit: boolean }>(c, `(async () => {
+      const wait = () => new Promise((r) => setTimeout(r, 300));
+      const stage = () => [...document.querySelectorAll("main [class*=_theaterMain_] [class*=_tile_]")];
+      const stripCams = () => [...document.querySelectorAll("main [class*=_stripItem_]")].filter((x) => x.querySelector("video"));
+      const steps = [stage().length, stripCams().length]; // stream alone; A's camera + C's own
+      stripCams()[0].click(); await wait();
+      const r = stage().map((x) => x.getBoundingClientRect());
+      const box = document.querySelector("main [class*=_theaterMain_]").getBoundingClientRect();
+      const fit = r.every((x) => x.width > 100 && x.height > 60 && x.left >= box.left - 1 && x.right <= box.right + 1 && x.top >= box.top - 1 && x.bottom <= box.bottom + 1);
+      steps.push(stage().length, stripCams().length);
+      for (const i of [0, 0, 1, 0]) { stage()[i].click(); await wait(); steps.push(stage().length); } // stream alone, back, camera alone, back
+      const btns = stage()[1].querySelectorAll("button"); btns[btns.length - 1].click(); await wait();
+      steps.push(stage().length, stripCams().length);
+      return { steps, ratio: Math.round(r[0].width / r[1].width * 10) / 10, fit };
+    })()`);
+    check("theater: a camera joins the watched stream on the stage and goes back", camStage.steps.join() === "1,2,2,1,1,2,1,2,1,2" && camStage.ratio > 1.5 && camStage.fit, JSON.stringify(camStage));
+
     await js(a, `window.__nx.voice.stopScreen()`);
     await sleep(600);
     const cWatch = await js<number>(c, `Object.keys(window.__nx.useVoice.getState().watching).length`);
